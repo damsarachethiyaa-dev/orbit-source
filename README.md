@@ -42,16 +42,8 @@
   </p>
 
   <p>
-    <a href="https://github.com/damsarachethiyaa-dev/orbit">
-      <img src="https://img.shields.io/badge/VERIFIED_DOWNLOADS-FREE_&_PRIVATE-00e676?style=for-the-badge&logo=github&logoColor=white&labelColor=23272e" alt="Free & Private" />
-    </a>
-    &nbsp;
     <a href="https://github.com/damsarachethiyaa-dev/orbit/releases">
-      <img src="https://img.shields.io/badge/DOWNLOADS-2.2K-ff6d00?style=for-the-badge&logo=github&logoColor=white&labelColor=23272e" alt="2.2K downloads" />
-    </a>
-    &nbsp;
-    <a href="https://github.com/damsarachethiyaa-dev/orbit/releases/latest">
-      <img src="https://img.shields.io/badge/RELEASE-V1.0.2-00b0ff?style=for-the-badge&logo=github&logoColor=white&labelColor=23272e" alt="Release v1.0.2" />
+      <img src="docs/readme-stats.svg" width="606" alt="2.2K verified downloads, 100% free and private, latest release v1.0.2" />
     </a>
   </p>
 
