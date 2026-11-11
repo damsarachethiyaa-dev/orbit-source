@@ -1,8 +1,28 @@
 package dev.chethiya.orbit
 
 import android.content.Context
+import android.net.Uri
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Log
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.Presentation
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Thin wrapper around the FFmpeg binary that ships with youtubedl-android.
@@ -19,7 +39,8 @@ object MediaTools {
         val pixFmt: String,
         val width: Int,
         val height: Int,
-        val durationSec: Double
+        val durationSec: Double,
+        val fps: Double = 0.0
     ) {
         /** H.264 8-bit 4:2:0 video with AAC (or no) audio: plays everywhere. */
         val shareReady: Boolean
@@ -87,6 +108,19 @@ object MediaTools {
         } catch (e: Exception) { android.util.Log.w("OrbitTrim", e); false }
     }
 
+    /** Copies every video stream untouched and re-encodes the audio to AAC. Takes seconds even for long videos. */
+    fun audioToAac(context: Context, input: File, output: File): Boolean {
+        return try {
+            val args = listOf("-hide_banner", "-nostdin", "-y", "-i", input.absolutePath, "-map", "0:v", "-map", "0:a",
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", output.absolutePath)
+            val proc = prepare(context, args)?.start() ?: return false
+            val log = proc.inputStream.bufferedReader().use { it.readText() }
+            val ok = waitFor(proc, 600_000) && proc.exitValue() == 0 && output.length() > 0
+            if (!ok) android.util.Log.w("OrbitAudio", log.takeLast(1200))
+            ok
+        } catch (e: Exception) { android.util.Log.w("OrbitAudio", e); false }
+    }
+
     fun ffmpegVersion(context: Context): String {
         return try {
             val proc = prepare(context, listOf("-hide_banner", "-version"))?.start() ?: return ""
@@ -118,13 +152,15 @@ object MediaTools {
         val seconds = dur?.let {
             it.groupValues[1].toDouble() * 3600 + it.groupValues[2].toDouble() * 60 + it.groupValues[3].toDouble()
         } ?: 0.0
+        val fps = Regex("""Video:[^\n]*?([0-9]+(?:\.[0-9]+)?) fps""").find(text)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
         return Probe(
             vcodec = video?.groupValues?.get(1)?.lowercase(Locale.ROOT).orEmpty(),
             acodec = audio?.groupValues?.get(1)?.lowercase(Locale.ROOT).orEmpty(),
             pixFmt = video?.groupValues?.get(2)?.lowercase(Locale.ROOT).orEmpty(),
             width = video?.groupValues?.get(3)?.toIntOrNull() ?: 0,
             height = video?.groupValues?.get(4)?.toIntOrNull() ?: 0,
-            durationSec = seconds
+            durationSec = seconds,
+            fps = fps
         )
     }
 
@@ -140,20 +176,38 @@ object MediaTools {
         source: Probe,
         preset: Preset,
         onProgress: (Double) -> Unit,
-        isCancelled: () -> Boolean
+        isCancelled: () -> Boolean,
+        targetBytes: Long? = null
     ): Boolean {
-        val needsScale = preset.maxHeight > 0 && source.height > preset.maxHeight
-        val copyVideo = !needsScale && source.vcodec == "h264" && source.pixFmt == "yuv420p" &&
+        // A size target sets the bitrate (and a lower height when the bitrate is low); otherwise the preset decides.
+        val bitrate = SharePolicy.videoBitrate(source.width, source.height, source.fps, source.durationSec, targetBytes)
+        val maxHeight = when {
+            targetBytes != null -> SharePolicy.fitHeight(source.height, bitrate)
+            preset.maxHeight > 0 -> preset.maxHeight
+            else -> 0
+        }
+        val needsScale = maxHeight > 0 && source.height > maxHeight
+        val copyVideo = !needsScale && targetBytes == null && source.vcodec == "h264" && source.pixFmt == "yuv420p" &&
             preset == Preset.SHARE
-        val copyAudio = source.acodec == "aac" && preset == Preset.SHARE
+        val copyAudio = source.acodec == "aac" && preset == Preset.SHARE && targetBytes == null
+
+        // Re-encoding the picture: the phone's hardware encoder first (many times faster than libx264, and cooler).
+        if (!copyVideo) {
+            val hwBitrate = if (preset == Preset.CHAT && targetBytes == null) minOf(bitrate, 2_500_000) else bitrate
+            if (convertHw(context, input, output, if (needsScale) maxHeight else 0, hwBitrate, onProgress, isCancelled)) return true
+            if (isCancelled()) return false
+            output.delete()
+            Log.w("OrbitConvert", "Hardware conversion failed, using the software encoder")
+        }
 
         val args = mutableListOf("-hide_banner", "-nostdin", "-y", "-i", input.absolutePath, "-map", "0:v:0", "-map", "0:a:0?")
         if (copyVideo) {
             args += listOf("-c:v", "copy")
         } else {
-            args += listOf("-c:v", "libx264", "-preset", "veryfast", "-crf", preset.crf.toString(),
-                "-profile:v", "high", "-pix_fmt", "yuv420p")
-            if (needsScale) args += listOf("-vf", "scale=-2:${preset.maxHeight}")
+            args += listOf("-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-pix_fmt", "yuv420p")
+            args += if (targetBytes != null) listOf("-b:v", bitrate.toString(), "-maxrate", (bitrate * 1.2).toInt().toString(), "-bufsize", (bitrate * 2).toString())
+                else listOf("-crf", preset.crf.toString())
+            if (needsScale) args += listOf("-vf", "scale=-2:$maxHeight")
         }
         if (copyAudio) {
             args += listOf("-c:a", "copy")
@@ -181,6 +235,78 @@ object MediaTools {
             return finished && proc.exitValue() == 0 && output.exists() && output.length() > 0
         } finally {
             proc.destroy()
+        }
+    }
+
+    /**
+     * H.264 + AAC MP4 through Android's own hardware encoder (Media3 Transformer). HDR sources are tone-mapped to
+     * SDR so the copy looks right on every phone. [height] 0 keeps the size. Blocks until done; false on any failure.
+     */
+    @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
+    fun convertHw(
+        context: Context,
+        input: File,
+        output: File,
+        height: Int,
+        videoBitrate: Int,
+        onProgress: (Double) -> Unit,
+        isCancelled: () -> Boolean
+    ): Boolean {
+        val thread = HandlerThread("OrbitTransform").apply { start() }
+        val handler = Handler(thread.looper)
+        val done = CountDownLatch(1)
+        var ok = false
+        var transformer: Transformer? = null
+        try {
+            handler.post {
+                try {
+                    val app = context.applicationContext
+                    val encoders = DefaultEncoderFactory.Builder(app)
+                        .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(videoBitrate).build())
+                        .setEnableFallback(true)
+                        .build()
+                    val t = Transformer.Builder(app)
+                        .setLooper(thread.looper)
+                        .setVideoMimeType(MimeTypes.VIDEO_H264)
+                        .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                        .setEncoderFactory(encoders)
+                        .addListener(object : Transformer.Listener {
+                            override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                                ok = true
+                                done.countDown()
+                            }
+                            override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                                Log.w("OrbitConvert", "Hardware conversion error: ${exportException.errorCodeName}", exportException)
+                                done.countDown()
+                            }
+                        })
+                        .build()
+                    transformer = t
+                    val effects = if (height > 0) Effects(emptyList(), listOf(Presentation.createForHeight(height))) else Effects.EMPTY
+                    val item = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(input))).setEffects(effects).build()
+                    val composition = Composition.Builder(EditedMediaItemSequence(item))
+                        .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+                        .build()
+                    t.start(composition, output.absolutePath)
+                } catch (e: Exception) {
+                    Log.w("OrbitConvert", "Hardware conversion could not start", e)
+                    done.countDown()
+                }
+            }
+            val holder = ProgressHolder()
+            while (!done.await(400, TimeUnit.MILLISECONDS)) {
+                if (isCancelled()) {
+                    handler.post { transformer?.cancel() }
+                    return false
+                }
+                handler.post {
+                    val t = transformer ?: return@post
+                    if (t.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) onProgress(holder.progress.toDouble().coerceIn(0.0, 99.0))
+                }
+            }
+            return ok && output.exists() && output.length() > 0
+        } finally {
+            thread.quitSafely()
         }
     }
 }

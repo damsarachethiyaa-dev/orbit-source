@@ -79,6 +79,10 @@ object OrbitEngine {
 
     fun prefs(context: Context) = context.getSharedPreferences("orbit_prefs", Context.MODE_PRIVATE)
 
+    /** Set just before Orbit opens a share sheet or chat app, so the player doesn't pop up a small window over it. */
+    @Volatile var sharingUntil = 0L
+    fun markSharing() { sharingUntil = System.currentTimeMillis() + 4000 }
+
     fun defaultSaveDir(context: Context): File {
         val fallback = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "Orbit")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -292,6 +296,54 @@ object OrbitEngine {
     @Synchronized
     fun clearHistory(context: Context) = writeHistory(context, JSONArray())
 
+    /**
+     * True only when every file of a history entry is certainly deleted. A content URI that Android answers with
+     * zero rows is gone; one it refuses to answer (no permission, storage busy) is kept, so nothing is dropped by mistake.
+     */
+    fun historyItemGone(context: Context, item: JSONObject): Boolean {
+        val files = item.optJSONArray("files")
+        val paths = if (files != null && files.length() > 0) (0 until files.length()).map { files.optString(it) } else listOf(item.optString("file"))
+        return paths.isNotEmpty() && paths.all { p ->
+            when {
+                p.isBlank() -> true
+                p.startsWith("content://") -> try {
+                    // Items in the trash (or still being written) still count as there: they can come back.
+                    val cursor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        context.contentResolver.query(Uri.parse(p), arrayOf(MediaStore.MediaColumns._ID), android.os.Bundle().apply {
+                            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
+                            putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+                        }, null)
+                    } else context.contentResolver.query(Uri.parse(p), arrayOf(MediaStore.MediaColumns._ID), null, null, null)
+                    cursor?.use { it.count == 0 } ?: false
+                } catch (_: Exception) { false }
+                else -> File(p).let { !it.exists() && it.parentFile?.exists() == true }
+            }
+        }
+    }
+
+    /** Drops history entries by id without touching any files. */
+    @Synchronized
+    fun removeHistoryEntries(context: Context, ids: Set<String>) {
+        val arr = readHistory(context)
+        val next = JSONArray()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            if (item.optString("id") !in ids) next.put(item)
+        }
+        writeHistory(context, next)
+    }
+
+    /** Updates fields of one history entry in place. */
+    @Synchronized
+    fun updateHistoryItem(context: Context, id: String, change: (JSONObject) -> Unit) {
+        val arr = readHistory(context)
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            if (item.optString("id") == id) { change(item); break }
+        }
+        writeHistory(context, arr)
+    }
+
     @Synchronized
     /** Removes the entry and its files. Returns files Android wouldn't let Orbit delete itself (made before a reinstall). */
     fun deleteHistoryItem(context: Context, id: String): List<String> {
@@ -375,32 +427,7 @@ object OrbitEngine {
         return match.trimEnd('.', ',', ';', '!', '?', ')', ']', '}', '"', '\'')
     }
 
-    fun cleanErrorMessage(raw: String?): String {
-        if (raw != null && raw.contains("reddit", true) || raw != null && raw.contains("Account authentication is required", true)) {
-            return "Reddit needs you to sign in. Go to Settings, then Site accounts, and sign in to Reddit."
-        }
-        if (raw != null && raw.contains("vimeo", true) && raw.contains("logged-in", true) || raw != null && raw.contains("web client only works when logged-in", true)) {
-            return "Vimeo needs you to sign in. Go to Settings, then Site accounts, and sign in to Vimeo."
-        }
-        if (raw != null && raw.contains("DRM protected", true)) return "This video is DRM protected, so it can't be downloaded."
-        if (raw.isNullOrBlank()) return "Couldn't fetch that link. Please check the URL and try again."
-        var clean = raw.lines().lastOrNull { it.contains("ERROR:") } ?: raw.lines().lastOrNull { it.isNotBlank() } ?: raw
-        clean = clean.replace(Regex("""^.*ERROR:\s*(\[[^\]]+\]\s*[^:]+:\s*)?"""), "").trim()
-        if (clean.contains("No video formats found", ignoreCase = true)) {
-            return "No video stream found. The reel or post might be private, restricted, or requires an account."
-        }
-        if (clean.contains("login", ignoreCase = true) || clean.contains("sign in", ignoreCase = true)) {
-            return "This post requires signing in or is from a private account."
-        }
-        if (clean.contains("Unsupported URL", ignoreCase = true)) {
-            return "Unsupported link. Please paste a direct video or post link."
-        }
-        val semi = clean.indexOf("; please report")
-        if (semi != -1) {
-            clean = clean.substring(0, semi)
-        }
-        return clean.ifBlank { "Couldn't process that link. Please verify the URL." }
-    }
+    fun cleanErrorMessage(raw: String?): String = ErrorText.friendly(raw)
 
     fun openMediaFile(context: Context, file: File): Boolean {
         if (!file.exists()) return false
@@ -572,7 +599,7 @@ object OrbitEngine {
         val clean = extractUrl(rawUrl) ?: rawUrl
         if (!clean.contains("tiktok.com", ignoreCase = true)) return null
         try {
-            val apiUrl = "https://www.tikwm.com/api/?url=" + java.net.URLEncoder.encode(clean, "UTF-8")
+            val apiUrl = "https://www.tikwm.com/api/?hd=1&url=" + java.net.URLEncoder.encode(clean, "UTF-8")
             val conn = (java.net.URL(apiUrl).openConnection() as java.net.HttpURLConnection).apply {
                 connectTimeout = 12000
                 readTimeout = 15000
@@ -609,7 +636,7 @@ object OrbitEngine {
                                 )
                             }
                         }
-                        val playUrl = data.optString("play").ifBlank { data.optString("hdplay") }
+                        val playUrl = data.optString("hdplay").ifBlank { data.optString("play") }
                         if (playUrl.isNotBlank()) {
                             return CustomMediaInfo(
                                 title = title,
@@ -680,6 +707,28 @@ object OrbitEngine {
 
     @Synchronized
     fun clearNotices(context: Context) { noticesFile(context).delete() }
+
+    /** Removes one notice (swiped away in the page), matched by its download id and time. */
+    @Synchronized
+    fun removeNotice(context: Context, id: String, t: Long) {
+        val a = readNotices(context)
+        val next = JSONArray()
+        for (i in 0 until a.length()) {
+            val n = a.optJSONObject(i) ?: continue
+            if (!(n.optString("id") == id && n.optLong("t") == t)) next.put(n)
+        }
+        try { noticesFile(context).writeText(next.toString()) } catch (_: Exception) {}
+    }
+
+    /**
+     * The player.vimeo.com address of a Vimeo link. yt-dlp's Vimeo player extractor reads it without an account and
+     * picks the proper H.264 stream; handing yt-dlp the raw HLS playlist instead makes it report "DRM protected".
+     */
+    fun vimeoPlayerUrl(rawUrl: String): String? {
+        val m = Regex("""vimeo\.com/(?:video/|channels/[^/]+/|groups/[^/]+/videos/)?(\d+)(?:/([0-9a-f]{6,}))?""", RegexOption.IGNORE_CASE).find(rawUrl) ?: return null
+        val hash = m.groupValues[2].ifBlank { Regex("""[?&]h=([0-9a-f]+)""").find(rawUrl)?.groupValues?.get(1).orEmpty() }
+        return "https://player.vimeo.com/video/${m.groupValues[1]}" + if (hash.isNotBlank()) "?h=$hash" else ""
+    }
 
     /** Public Vimeo videos: the embed page carries the HLS stream that yt-dlp's login-walled web client no longer reaches. */
     fun resolveVimeo(rawUrl: String): CustomMediaInfo? {

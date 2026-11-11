@@ -72,8 +72,117 @@ async function api(path, body, method) {
   if (!r.ok) throw new Error(data.error || "Something went wrong.");
   return data;
 }
-let toastT;
-function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("on"), 2600); }
+/* Snackbar: one at a time, optional action button ("Play", "Retry"...), swipe sideways to dismiss.
+   toast("text") keeps working everywhere; toast("text", { action: "Play", onAction: fn }) adds a button. */
+let toastT, toastQ = [], toastBusy = false;
+function toast(msg, opts = {}) {
+  const last = toastQ[toastQ.length - 1];
+  if (last && last.msg === msg) return;                       // the same message twice in a row says nothing new
+  toastQ.push({ msg, ...opts });
+  if (toastQ.length > 3) toastQ.splice(0, toastQ.length - 3);
+  if (!toastBusy) nextToast();
+}
+function nextToast() {
+  const t = $("#toast"), item = toastQ.shift();
+  if (!item) { toastBusy = false; return; }
+  toastBusy = true;
+  t.innerHTML = `<span class="sb-msg"></span>${item.action ? `<button type="button" class="sb-act"></button>` : ""}`;
+  t.querySelector(".sb-msg").textContent = item.msg;
+  if (item.action) {
+    const b = t.querySelector(".sb-act");
+    b.textContent = item.action;
+    b.onclick = e => { e.stopPropagation(); triggerHaptic(); hideToast(); try { item.onAction && item.onAction(); } catch {} };
+  }
+  t.classList.toggle("err", item.kind === "error");
+  t.style.transform = ""; t.style.opacity = "";
+  t.classList.add("on");
+  clearTimeout(toastT);
+  toastT = setTimeout(hideToast, item.duration || (item.action ? 5000 : 2800));
+}
+function hideToast() {
+  const t = $("#toast");
+  clearTimeout(toastT);
+  t.classList.remove("on");
+  setTimeout(nextToast, 230);
+}
+(() => {
+  const t = document.getElementById("toast"); if (!t) return;
+  let x0 = null, dx = 0;
+  t.addEventListener("pointerdown", e => { if (e.target.closest(".sb-act")) return; x0 = e.clientX; dx = 0; t.style.transition = "none"; clearTimeout(toastT); });
+  t.addEventListener("pointermove", e => { if (x0 === null) return; dx = e.clientX - x0; t.style.transform = `translate(calc(-50% + ${dx}px), 0)`; t.style.opacity = String(Math.max(0, 1 - Math.abs(dx) / 220)); });
+  const end = () => {
+    if (x0 === null) return; x0 = null; t.style.transition = "";
+    if (Math.abs(dx) > 80) { t.style.transform = `translate(calc(-50% + ${dx > 0 ? 400 : -400}px), 0)`; t.style.opacity = "0"; setTimeout(() => { t.classList.remove("on"); t.style.transform = ""; t.style.opacity = ""; nextToast(); }, 200); }
+    else { t.style.transform = ""; t.style.opacity = ""; toastT = setTimeout(hideToast, 2000); }
+  };
+  t.addEventListener("pointerup", end); t.addEventListener("pointercancel", end);
+})();
+
+/* Material ripple on every tappable surface. The ripple lives in its own clipped layer, so badges and shadows stay visible. */
+const RIPPLE_SEL = "button, .st-row, .m-item, .n-card, .sheet-opt, .pin-tile, .dev-card, .other-item, .pl-row, label.st-row";
+document.addEventListener("pointerdown", e => {
+  if (e.button !== 0 || (window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches)) return;
+  const el = e.target.closest(RIPPLE_SEL);
+  if (!el || el.disabled || el.closest(".viewer .v-stage, .no-ripple")) return;
+  const cs = getComputedStyle(el);
+  if (cs.position === "static") el.style.position = "relative";
+  let host = el.querySelector(":scope > .rip-host");
+  if (!host) { host = document.createElement("span"); host.className = "rip-host"; el.appendChild(host); }
+  const r = el.getBoundingClientRect(), size = Math.hypot(r.width, r.height) * 2;
+  const dot = document.createElement("span");
+  dot.className = "rip";
+  dot.style.cssText = `width:${size}px;height:${size}px;left:${e.clientX - r.left - size / 2}px;top:${e.clientY - r.top - size / 2}px`;
+  host.appendChild(dot);
+  const done = () => { dot.classList.add("out"); setTimeout(() => dot.remove(), 420); };
+  const up = () => { done(); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up); };
+  window.addEventListener("pointerup", up); window.addEventListener("pointercancel", up);
+}, { passive: true });
+
+/* Closing animation for sheets, menus and dialogs: a copy slides out while the real one is already gone,
+   so code that opens the next menu straight away is never delayed. */
+function animateOut(backdrop, panel) {
+  if (calmMotionNow() || !panel || !panel.isConnected || backdrop.hidden) return;
+  const ghostBd = backdrop.cloneNode(false), ghost = panel.cloneNode(true);
+  ghostBd.removeAttribute("id"); ghostBd.hidden = false; ghostBd.classList.add("ghost-out"); ghostBd.style.animation = "none";
+  ghost.removeAttribute("id"); ghost.style.animation = "none";
+  if (panel.style.transform) ghost.style.transform = panel.style.transform;
+  ghostBd.appendChild(ghost); document.body.appendChild(ghostBd);
+  const isPop = panel.classList.contains("pop") || panel.classList.contains("dlg");
+  const from = ghost.style.transform || "none";
+  const a = ghost.animate(isPop
+    ? [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "scale(.94)" }]
+    : [{ transform: from }, { transform: "translateY(105%)" }], { duration: isPop ? 140 : 220, easing: "cubic-bezier(.3,0,.8,.15)", fill: "forwards" });
+  ghostBd.animate([{ opacity: 1 }, { opacity: 0 }], { duration: isPop ? 140 : 220, fill: "forwards" });
+  a.onfinish = () => ghostBd.remove();
+  setTimeout(() => ghostBd.remove(), 400);
+}
+function calmMotionNow() { return !!(window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches); }
+
+/* Drag a bottom sheet down by its top area to close it, like any Android bottom sheet. */
+/* Touch events, not pointer events: the WebView claims vertical pointer drags for scrolling and cancels them. */
+function sheetDrag(panel, close) {
+  let y0 = null, dy = 0, t0 = 0;
+  panel.addEventListener("touchstart", e => {
+    const r = panel.getBoundingClientRect(), y = e.touches[0].clientY;
+    if (e.touches.length > 1 || y - r.top > 64 || panel.scrollTop > 0 || !panel.classList.contains("sheet-menu") && !panel.classList.contains("sheet")) return;
+    y0 = y; dy = 0; t0 = Date.now(); panel.style.transition = "none";
+  }, { passive: true });
+  panel.addEventListener("touchmove", e => {
+    if (y0 === null) return;
+    dy = Math.max(0, e.touches[0].clientY - y0);
+    if (e.cancelable) e.preventDefault();
+    panel.style.transform = dy ? `translateY(${dy}px)` : "";
+  }, { passive: false });
+  const end = () => {
+    if (y0 === null) return;
+    const fast = dy / Math.max(1, Date.now() - t0) > 0.6;
+    y0 = null; panel.style.transition = "";
+    if (dy > 110 || (fast && dy > 30)) { close(); }
+    else if (dy) { panel.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], { duration: 200, easing: "cubic-bezier(.2,.9,.25,1)" }); }
+    panel.style.transform = ""; dy = 0;
+  };
+  panel.addEventListener("touchend", end); panel.addEventListener("touchcancel", end);
+}
 function triggerHaptic() {
   try {
     if (window.OrbitAndroid && typeof window.OrbitAndroid.haptic === "function") {
@@ -87,14 +196,8 @@ function triggerHaptic() {
 const showError = m => {
   const card = $("#error");
   if (!m) { card.hidden = true; return; }
-  let clean = String(m || "").trim();
-  if (clean.includes("No video formats found") || clean.includes("No video stream found")) {
-    clean = "No downloadable stream found. This video or reel might be private, restricted, or DRM protected.";
-  } else if (clean.toLowerCase().includes("login") || clean.toLowerCase().includes("sign in")) {
-    clean = "This video is restricted or from a private account.";
-  } else if (clean.includes("; please report")) {
-    clean = clean.split("; please report")[0];
-  }
+  // The app already turns errors into one clear sentence (ErrorText.kt); keep it, it may name the site to sign in to.
+  let clean = String(m || "").trim().split("; please report")[0];
   const t = $("#errorText");
   if (t) t.textContent = clean;
   else card.textContent = clean;
@@ -126,8 +229,8 @@ function show(view, keepFilter) {
   $$(".view").forEach(v => v.classList.toggle("on", v.id === "v-" + view));
   main.scrollTop = same || keepFilter || (view === "library" && hadFilter) ? 0 : (viewScroll[view] || 0);
   if (view === "library") loadLib();
-  if (view === "collections") loadCollections();
-  if (view === "settings") loadSettings();
+  if (view === "collections") { loadCollections(); stagger(document.getElementById("v-collections"), ".sec-head, .pin-tile"); }
+  if (view === "settings") { loadSettings(); stagger(document.getElementById("v-settings"), ".st-label, .st-group"); }
   if (view === "notices") openNotices();
   if (view === "search") setTimeout(() => { const i = $("#searchInput"); if (i && !i.value) i.focus(); }, 60);
 }
@@ -165,6 +268,7 @@ const urlEl = $("#url");
 let info = null, fetching = false, singleOnly = false;
 let plItems = [], plUrl = "";
 function openPlaylistPicker(p, url) {
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();   // put the keyboard away so the whole list shows
   const usable = p.items.filter(x => x.title && x.title !== "null" && !/^\[(private|deleted)/i.test(x.title));
   const hiddenCount = p.items.length - usable.length;
   plItems = usable.map(x => ({ ...x, on: true, site: String(p.site || "").replace(/Tab$/, "") })); plUrl = url;
@@ -203,9 +307,31 @@ function normalizeUrl(v) {
   if (v && !/^https?:\/\//i.test(v) && /^[\w-]+(\.[\w-]+)+/.test(v)) v = "https://" + v;
   return v;
 }
+/* Every link in a piece of text. Also splits links that a single-line box glued together ("https://a…https://b…"). */
+function allUrls(text) {
+  const found = String(text || "").match(/https?:\/\/.+?(?=https?:\/\/|\s|$)/gi) || [];
+  return [...new Set(found.map(u => u.replace(/[.,;!?\]\)>]+$/, "")))];
+}
+
+/* Several links at once: each one is downloaded at the default quality (photos and albums are detected per link). */
+async function batchDownload(urls) {
+  const q = cfg.default_quality || "best";
+  const label = q === "audio" ? "as MP3" : q === "best" ? "in the best quality" : `at up to ${q}p`;
+  if (!await confirmDialog(`Download ${urls.length} links?`, `Each one is saved ${label}. Photos and albums are detected automatically.`, `Download ${urls.length}`)) return;
+  let ok = 0;
+  for (const u of urls) {
+    try { await api("/api/download", { url: u, quality: q, title: "", site: "", thumb: "" }); ok++; } catch {}
+  }
+  urlEl.value = ""; $("#preview").hidden = true;
+  toast(ok === urls.length ? `Added ${ok} downloads` : `Added ${ok} of ${urls.length} downloads`);
+  poll();
+}
+
 async function fetchInfo(e) {
   e && e.preventDefault();
   if (fetching) return;
+  const many = allUrls(urlEl.value);
+  if (many.length > 1) return batchDownload(many);
   const url = normalizeUrl(urlEl.value);
   if (!url) return;
   urlEl.value = url; showError(""); $("#preview").hidden = true; $("#clip").hidden = true;
@@ -246,11 +372,13 @@ async function fetchInfo(e) {
       setKind(d.audioOnly || cfg.default_quality === "audio" ? "audio" : "video");
       if (d.audioOnly) {          // no video track exists, so don't offer one
         $("#seg").hidden = true;
-        $("#quality").innerHTML = '<option value="audio">MP3, best quality</option>';
-        $("#dl").innerHTML = `<span>Download MP3</span>${svg(I.dl)}`;
+        $("#quality").innerHTML = `<option value="audio">${audioLabel}, best quality</option>`;
+        $("#dl").innerHTML = `<span>Download ${audioLabel}</span>${svg(I.dl)}`;
       }
     }
     $("#preview").hidden = false;
+    if (!calmMotionNow()) $("#preview").animate([{ opacity: 0, transform: "translateY(18px) scale(.985)" }, { opacity: 1, transform: "none" }], { duration: 380, easing: "cubic-bezier(.2,0,0,1)" });
+    stagger(document.querySelector("#preview .p-body"));
 
     // Automatic download if enabled in Settings
     // A post with several photos waits, so you can choose which ones to keep.
@@ -276,13 +404,14 @@ function setKind(kind) {
 /* Quality choices come from the formats the site really offers. Nothing is re-compressed at download. */
 function renderQualityOptions(keep) {
   if (!info || info.isImage) return;
-  const hs = info.heights || [], top = hs[0] || 0;
+  const hs = info.heights || [], top = hs[0] || 0, sizes = info.sizes || {};
+  const sz = k => sizes[k] > 0 ? `  ·  ~${fmtSize(sizes[k])}` : "";   // estimated download size
   const opts = [];
-  if (!hs.length) opts.push(["best", "Original quality"]);
-  else opts.push(["best", `Maximum · ${top}p`]);
+  if (!hs.length) opts.push(["best", "Original quality" + sz("best")]);
+  else opts.push(["best", `Maximum · ${top}p` + sz("best")]);
   [2160, 1440, 1080, 720, 480].forEach(h => {
-    if (!hs.some(x => x >= h)) return;
-    opts.push([String(h), h === 2160 ? "4K (2160p)" : h + "p"]);
+    if (!hs.some(x => x >= h) || h === top) return;     // the top height is already "Maximum"
+    opts.push([String(h), (h === 2160 ? "4K (2160p)" : h + "p") + sz(String(h))]);
   });
   if (info.imageUrls && info.imageUrls.length > 0) opts.push(["photo", `Photos only (${info.imageUrls.length})`]);
   const prevVal = keep || $("#quality").value;
@@ -342,14 +471,22 @@ $("#pPick").addEventListener("click", e => {
   $("#dl").disabled = !n;
   $("#dl").querySelector("span").textContent = n === 1 ? "Download 1 Photo" : `Download ${n} Photos`;
 });
-$("#dl").onclick = async () => {
+$("#dl").onclick = () => startPreviewDownload(null);
+/* Download & share: pick the app first, then the video goes there as soon as it's saved. */
+$("#dlShare").onclick = async () => {
+  if (!info) return;
+  triggerHaptic();
+  const pkg = await pickShareApp("Download, then share to");
+  startPreviewDownload(pkg);
+};
+async function startPreviewDownload(sharePkg) {
   if (!info) return;
   const isImage = info.isImage || info.type === "image" || $("#quality").value === "photo" || $("#quality").value === "image";
   const kind = $("#seg .on") ? $("#seg .on").dataset.kind : "video";
   const quality = isImage ? "image" : (kind === "audio" ? "audio" : $("#quality").value);
   $("#dl").disabled = true;
   try {
-    await api("/api/download", {
+    const started = await api("/api/download", {
       url: info.url,
       directUrl: isImage ? (info.directUrl || info.thumbnail || "") : (info.directUrl || ""),
       imageUrls: isImage ? (info.imageUrls || []).filter((_, i) => !info.picked || info.picked.has(i)) : [],
@@ -359,12 +496,13 @@ $("#dl").onclick = async () => {
       site: info.site,
       thumb: info.thumbnail
     });
-    toast("Added to queue");
+    if (sharePkg !== null && started && started.id) shareWhenSaved(started.id, sharePkg);
+    else toast("Added to queue");
     info = null; $("#preview").hidden = true; urlEl.value = ""; urlEl.focus();
     poll();
   } catch (err) { showError(err.message); }
   finally { $("#dl").disabled = false; }
-};
+}
 
 /* ---------------- queue ---------------- */
 const rows = new Map(), prev = {};
@@ -375,6 +513,7 @@ function actions(j) {
   if (j.state === "paused") return b("resume", "Resume", I.play, "primary sq") + b("cancel", "Cancel", I.x, "danger sq");
   if (ACTIVE.includes(j.state)) return (canPause ? b("pause", "Pause", "M9 5v14M15 5v14", "sq") : "") + b("cancel", "Cancel", I.x, "danger sq");
   const isImg = j.isImage || j.quality === "image" || j.quality === "photo";
+  if (j.state === "done" && j.quality === "convert" && !j.file) return b("dismiss", "", I.x, "sq");   // e.g. "fix sound in old downloads": nothing to open
   if (j.state === "done") return b("open", isImg ? "Open" : "Play", I.play, "primary") + b("share", "Share", I.share) + (j.url ? b("more", "More", "M12 5v.01M12 12v.01M12 19v.01", "sq") : "") + b("dismiss", "", I.x, "sq");
   if (j.quality === "convert") return b("dismiss", "", I.x, "sq");
   return b("retry", "Retry", I.retry, "primary") + (j.url ? b("copy", "Copy link", "M9 9h11v11H9zM5 15V4h11", "sq") : "") + b("dismiss", "", I.x, "sq");
@@ -385,13 +524,21 @@ function queueSub(j, isImg) {
   if (j.state === "queued") return j.stage || "Waiting to start…";
   if (j.state === "downloading") return j.stage || `${pct}%  ·  ${j.speed || (isImg ? "saving" : "starting")}${j.eta ? "  ·  ETA " + j.eta : ""}`;
   if (j.state === "processing") return j.stage || "Merging and finishing…";
-  if (j.state === "done") return `Saved  ·  ${fmtSize(j.size)}${j.stage ? "  ·  " + j.stage : ""}`;
+  if (j.state === "done" && j.quality === "convert" && !j.file) return j.stage || "Done";
+  if (j.state === "done") return ["Saved", j.size > 0 ? fmtSize(j.size) : "", j.stage || ""].filter(Boolean).join("  ·  ");
   if (j.state === "cancelled") return "Cancelled";
   return j.error || "Failed";
 }
 function renderQueue(list) {
   const ul = $("#queue"), ids = new Set(list.map(j => j.id));
-  for (const [id, li] of rows) if (!ids.has(id)) { li.remove(); rows.delete(id); }
+  for (const [id, li] of rows) if (!ids.has(id)) {
+    rows.delete(id);
+    // Cards fold away instead of vanishing, so the list below slides up into place.
+    if (calmMotionNow() || !li.isConnected) { li.remove(); continue; }
+    const h = li.offsetHeight;
+    li.style.pointerEvents = "none";
+    li.animate([{ opacity: 1, transform: "none", height: h + "px", marginBottom: "0px" }, { opacity: 0, transform: "scale(.96)", height: "0px", marginBottom: "-8px", paddingTop: "0px", paddingBottom: "0px" }], { duration: 240, easing: "cubic-bezier(.3,0,.2,1)" }).onfinish = () => li.remove();
+  }
   list.forEach((j, i) => {
     let li = rows.get(j.id);
     if (!li) {
@@ -403,20 +550,35 @@ function renderQueue(list) {
     li.querySelector(".ico").style.cssText = icoStyle(j.site, j.url, j.thumb);
     li.querySelector(".ico").setAttribute("aria-label", j.site || "Media");
     const isConvert = j.quality === "convert";
-    li.querySelector(".q-title").textContent = (isConvert ? "Converting · " : "") + (j.title || "Downloading…");
+    const placeholder = !j.title || j.title === "Downloading…";
+    const shownTitle = placeholder && (j.state === "error" || j.state === "cancelled") ? "Download failed" : (j.title || "Downloading…");
+    const prefix = isConvert && !(j.state === "done" && !j.file) ? "Converting · " : j.quality === "share" ? "Sharing · " : "";
+    li.querySelector(".q-title").textContent = prefix + shownTitle;
     const isImg = j.isImage || j.quality === "image" || j.quality === "photo";
     li.querySelector(".q-sub").textContent = queueSub(j, isImg);
     li.querySelector(".bar i").style.width = (j.state === "queued" ? 0 : j.percent) + "%";
     const act = li.querySelector(".q-act");
     if (act.dataset.state !== j.state) { act.innerHTML = actions(j); act.dataset.state = j.state; }
     if (ul.children[i] !== li) ul.insertBefore(li, ul.children[i] || null);
-    if (prev[j.id] && prev[j.id] !== "done" && j.state === "done") toast((isConvert ? "Converted: " : "Saved: ") + (j.title || j.file));
-    if (prev[j.id] && prev[j.id] !== "error" && j.state === "error") toast(j.error || "A download failed");
+    const tap = act => () => { const b = li.querySelector(`[data-act="${act}"]`); if (b) b.click(); };
+    // "Download and share": send it on the moment it's saved (the library id is the download id).
+    if (j.state === "done" && pendingShare.has(j.id)) {
+      const pkg = pendingShare.get(j.id); pendingShare.delete(j.id);
+      refreshHistory().then(() => sendVideo(j.id, pkg)).catch(err => toast(err.message || "Couldn't share"));
+    }
+    if ((j.state === "error" || j.state === "cancelled") && pendingShare.has(j.id)) pendingShare.delete(j.id);
+    if (prev[j.id] && prev[j.id] !== "done" && j.state === "done" && isConvert && !j.file) toast(j.stage || "Done");
+    else if (prev[j.id] && prev[j.id] !== "done" && j.state === "done" && j.quality !== "share")
+      toast((isConvert ? "Converted: " : "Saved: ") + (j.title || j.file), { action: isImg ? "Open" : "Play", onAction: tap("open") });
+    if (prev[j.id] && prev[j.id] !== "error" && j.state === "error")
+      toast(j.error || "A download failed", { kind: "error", action: j.url ? "Retry" : "", onAction: tap("retry") });
     if (prev[j.id] && prev[j.id] !== j.state && !ACTIVE.includes(j.state)) noticesChanged = true;
     prev[j.id] = j.state;
   });
   const active = list.filter(j => ACTIVE.includes(j.state)).length;
-  $("#qBadge").hidden = !active; $("#qBadge").textContent = active;
+  const qb = $("#qBadge"), qbOld = qb.textContent;
+  qb.hidden = !active; qb.textContent = active;
+  if (String(active) !== qbOld && active) bump(qb);
   lastJobs = list; updateStatus(active);
   if (curView === "notices") paintLiveNotices();
   if (noticesChanged) { noticesChanged = false; loadNotices().then(() => { if (curView === "notices") openNotices(); }); }
@@ -431,6 +593,8 @@ async function poll() {
 let pollSkip = 0;
 setInterval(() => { if (lastActive || curView === "download" || curView === "notices" || ++pollSkip % 4 === 0) poll(); }, 800); poll();
 
+// Finished, failed or cancelled cards can be swiped away; running ones stay put.
+swipeAway($("#queue"), "li.q.done, li.q.error, li.q.cancelled", li => { api("/api/dismiss/" + li.dataset.id, {}).then(poll).catch(() => {}); });
 $("#queue").addEventListener("click", async e => {
   const b = e.target.closest("[data-act]"); if (!b) return;
   triggerHaptic();
@@ -1133,6 +1297,20 @@ gridEl.addEventListener("click", e => {
   openViewer(libView, +c.dataset.i, c.getBoundingClientRect());
 });
 
+/* Converts the sound of every older download that uses Opus/Vorbis to AAC, in place. The picture is not touched. */
+(() => {
+  const b = document.getElementById("setFixSound"); if (!b) return;
+  b.addEventListener("click", async () => {
+    triggerHaptic();
+    if (!await confirmDialog("Fix sound in old downloads?", "Older videos whose sound some apps can't play get AAC sound instead. The picture and quality stay exactly the same. This runs in the background.", "Fix sound")) return;
+    try {
+      await api("/api/convert/all", { mode: "fixall" });
+      toast("Fixing sound in the background", { action: "View", onAction: () => show("download") });
+      poll();
+    } catch (err) { toast(err.message || "That didn't work", { kind: "error" }); }
+  });
+})();
+
 async function clearLib() {
   triggerHaptic();
   if (!await confirmDialog("Clear download list?", "The list of past downloads is cleared. The files stay on your device.", "Clear")) return;
@@ -1287,7 +1465,9 @@ async function loadNotices() {
 function paintBell() {
   const unread = notices.filter(n => !n.read).length + (updateReady ? 1 : 0);
   const el = $("#bellDot");
+  const bellOld = el.textContent;
   el.hidden = !unread; el.textContent = unread > 9 ? "9+" : unread;
+  if (unread && String(el.textContent) !== bellOld) bump(el);
   if (lastUnread >= 0 && unread > lastUnread) { const b = $("#btnBell"); b.classList.remove("ring"); void b.offsetWidth; b.classList.add("ring"); }
   lastUnread = unread;
 }
@@ -1313,6 +1493,54 @@ function paintLiveNotices() {
     return `<div class="n-card live" data-open="download">${noticeThumb("", j.thumb, "live")}<span class="n-copy"><b>${esc(j.title || "Download")}</b><small>${esc(queueSub(j, j.isImage || j.quality === "image"))}</small><span class="n-bar"><i style="width:${pct}%"></i></span></span></div>`;
   }).join("");
 }
+/* ---------------- motion helpers ---------------- */
+/* Children of el slide up one after another (capped, so long lists don't wait). Re-running restarts it. */
+function stagger(el, sel) {
+  if (!el || calmMotionNow()) return;
+  const items = sel ? el.querySelectorAll(sel) : el.children;
+  [...items].forEach((c, i) => { c.style.setProperty("--i", Math.min(i, 14)); c.classList.remove("stg"); void c.offsetWidth; c.classList.add("stg"); });
+}
+/* Swipe a card sideways to remove it, like Android notifications. Vertical scrolling keeps working. */
+function swipeAway(container, cardSel, onRemove) {
+  let card = null, x0 = 0, y0 = 0, dx = 0, mode = "";
+  container.addEventListener("touchstart", e => {
+    card = e.target.closest(cardSel); if (!card || e.touches.length > 1) { card = null; return; }
+    x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; dx = 0; mode = "";
+  }, { passive: true });
+  container.addEventListener("touchmove", e => {
+    if (!card) return;
+    const mx = e.touches[0].clientX - x0, my = e.touches[0].clientY - y0;
+    if (!mode) { if (Math.abs(mx) < 10 && Math.abs(my) < 10) return; mode = Math.abs(mx) > Math.abs(my) * 1.2 ? "x" : "y"; }
+    if (mode !== "x") return;
+    if (e.cancelable) e.preventDefault();
+    dx = mx;
+    card.style.transition = "none";
+    card.style.transform = `translateX(${dx}px)`;
+    card.style.opacity = String(Math.max(0.15, 1 - Math.abs(dx) / (card.offsetWidth * 0.9)));
+  }, { passive: false });
+  const end = () => {
+    if (!card) return;
+    const c = card; card = null;
+    c.style.transition = "transform .26s var(--ease-emph), opacity .26s";
+    if (mode === "x" && Math.abs(dx) > c.offsetWidth * 0.33) {
+      triggerHaptic();
+      c.style.transform = `translateX(${dx > 0 ? "110%" : "-110%"})`; c.style.opacity = "0";
+      setTimeout(() => {
+        const h = c.offsetHeight;
+        c.animate([{ height: h + "px", marginBottom: getComputedStyle(c).marginBottom }, { height: "0px", marginBottom: "0px", paddingTop: "0px", paddingBottom: "0px" }], { duration: 200, easing: "ease-out" })
+          .onfinish = () => { c.remove(); onRemove(c); };
+      }, 230);
+    } else { c.style.transform = ""; c.style.opacity = ""; }
+    mode = "";
+  };
+  container.addEventListener("touchend", end); container.addEventListener("touchcancel", end);
+}
+/* A small bounce on a counter whenever its number changes. */
+function bump(el) {
+  if (!el || el.hidden || calmMotionNow()) return;
+  el.animate([{ transform: "scale(1)" }, { transform: "scale(1.35)" }, { transform: "scale(1)" }], { duration: 320, easing: "cubic-bezier(.2,.9,.25,1)" });
+}
+
 function paintNotices() {
   paintLiveNotices();
   let html = "", group = "";
@@ -1326,7 +1554,13 @@ function paintNotices() {
   });
   $("#nList").innerHTML = html;
   $("#nClear").hidden = !notices.length;
+  stagger($("#nList"), ".n-card, .n-sec, .n-banner");
 }
+swipeAway($("#nList"), ".n-card[data-i]", c => {
+  const n = notices[+c.dataset.i];
+  if (n) api("/api/notices/remove", { id: n.id, t: n.t }).then(loadNotices).then(() => { paintNotices(); paintBell && paintBell(); }).catch(() => {});
+  toast("Notification removed");
+});
 $("#btnBell").onclick = () => show("notices");
 $("#nBack").onclick = () => show(lastTab);
 $("#nClear").onclick = async () => { triggerHaptic(); await api("/api/notices/clear", {}); await loadNotices(); paintNotices(); toast("Notifications cleared"); };
@@ -1373,7 +1607,14 @@ function applySettings(s) {
   if ($("#setAutoDownload")) {
     $("#setAutoDownload").checked = Boolean(s.auto_download);
   }
+  if ($("#setWifiOnly")) $("#setWifiOnly").checked = Boolean(s.wifi_only);
+  if ($("#setSubs")) $("#setSubs").checked = Boolean(s.subtitles);
+  if ($("#setAudioFmtVal")) $("#setAudioFmtVal").textContent = s.audio_format === "m4a" ? "M4A · original quality, no re-encoding" : "MP3 · plays everywhere";
+  audioLabel = s.audio_format === "m4a" ? "M4A" : "MP3";
+  const segAudio = document.querySelector('#seg [data-kind="audio"] span') || document.querySelector('#seg [data-kind="audio"]');
+  if (segAudio && segAudio.childElementCount === 0) segAudio.textContent = `Audio (${audioLabel})`;
 }
+var audioLabel = "MP3";   // var: applySettings may run before this line
 async function checkBatteryOpt() {
   const card = $("#setBatteryCard");
   const btn = $("#btnBatteryOpt");
@@ -1426,6 +1667,10 @@ if ($("#setAutoDownload")) {
     }
   };
 }
+const saveSetting = (key, val, msg) => api("/api/settings", { [key]: val }).then(s => { applySettings(s); toast(msg); }).catch(err => toast("Couldn't update setting: " + err.message));
+if ($("#setWifiOnly")) $("#setWifiOnly").onchange = e => saveSetting("wifi_only", e.target.checked, e.target.checked ? "Downloads wait for Wi-Fi" : "Downloads use any connection");
+if ($("#setSubs")) $("#setSubs").onchange = e => saveSetting("subtitles", e.target.checked, e.target.checked ? "Subtitles are added when available" : "Subtitles off");
+if ($("#setAudioFmt")) $("#setAudioFmt").onclick = () => openMenu(`<div class="sheet-handle"></div><div class="m-title">Audio format</div>${mi("mp3", '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>', "MP3 · plays everywhere")}${mi("m4a", '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>', "M4A · original quality, no re-encoding")}`, "sheet-menu", k => saveSetting("audio_format", k, k === "m4a" ? "Audio saves as M4A" : "Audio saves as MP3"));
 $("#setQuality").onchange = async e => { try { applySettings(await api("/api/settings", { default_quality: e.target.value })); toast("Default quality saved"); } catch {} };
 
 const qGrid = $("#setQualityGrid");
@@ -1676,8 +1921,11 @@ function openMenu(html, cls, onPick) {
   menuBackdrop.hidden = false;
   requestAnimationFrame(() => menuBackdrop.classList.add("on"));
 }
+sheetDrag(menuEl, () => closeMenu(false));
 function closeMenu(result) {
   if (menuBackdrop.hidden) return false;
+  animateOut(menuBackdrop, menuEl);
+  menuEl.style.transform = "";
   menuBackdrop.classList.remove("on"); menuBackdrop.hidden = true; menuEl.innerHTML = "";
   if (menuResolve) { const r = menuResolve; menuResolve = null; r(!!result); }
   menuPick = null;
@@ -2635,19 +2883,102 @@ $("#aiThread").addEventListener("click", e => {
 /* ---------------- 6. Share & convert sheet ---------------- */
 const sheet = $("#sheet");
 wirePlaylist();
-function closeSheet() { sheet.hidden = true; $("#sheetBody").innerHTML = ""; }
+function closeSheet() {
+  const panel = sheet.querySelector(".sheet");
+  animateOut(sheet, panel);
+  if (panel) panel.style.transform = "";
+  sheet.hidden = true; $("#sheetBody").innerHTML = "";
+}
+if (sheet.querySelector(".sheet")) sheetDrag(sheet.querySelector(".sheet"), closeSheet);
 $("#sheetClose").addEventListener("click", closeSheet);
 sheet.addEventListener("click", e => { if (e.target === sheet) closeSheet(); });
 
-/* Full-quality files can be VP9, AV1 or HEVC, which some apps can't play. Offer a compatible copy only when it matters. */
+/* A video Orbit saved whose format was checked and isn't playable everywhere (old Opus sound, VP9, AV1, HEVC). */
+function needsShareCheck(item) { return !!item && kindOf(item) === "video" && item.share_ready === false && !!item.codec; }
+
+/* Apps Orbit sends to directly. Feed and story apps only take H.264 + AAC, so Orbit converts for them when needed. */
+const SHARE_APPS = [["whatsapp", "WhatsApp", "com.whatsapp"], ["telegram", "Telegram", "org.telegram.messenger"], ["instagram", "Instagram", "com.instagram.android"],
+  ["facebook", "Facebook", "com.facebook.katana"], ["messenger", "Messenger", "com.facebook.orca"], ["tiktok", "TikTok", "com.zhiliaoapp.musically"], ["wechat", "WeChat", "com.tencent.mm"]];
+const NEEDS_H264 = new Set(["com.instagram.android", "com.facebook.katana", "com.zhiliaoapp.musically", "com.facebook.orca"]);
+let shareAppsCache = null;
+async function shareApps() {
+  if (!shareAppsCache) { try { shareAppsCache = await api("/api/apps"); } catch { return {}; } }
+  return shareAppsCache;
+}
+const appName = pkg => (SHARE_APPS.find(a => a[2] === pkg) || [])[1] || "this app";
+
+/* Sends one library item to an app (pkg "" = the share sheet). Videos go through Orbit's send job, which fixes the
+   sound, makes an H.264 copy for apps that need one, or a smaller copy when the user asks for it. */
+async function sendVideo(id, pkg = "") {
+  const item = libAll.find(x => x.id === id) || historyAll.find(x => x.id === id) || {};
+  if (kindOf(item) !== "video") return api("/api/share/" + id, pkg ? { pkg } : {});
+  const apps = await shareApps(), limitMb = pkg && apps._limits ? apps._limits[pkg] : 0;
+  let fit = false;
+  if (limitMb && item.size > limitMb * 1e6) {
+    const pick = await new Promise(res => openMenu(`<div class="sheet-handle"></div><div class="m-title">${esc(fmtSize(item.size))} video</div><p class="ai-key-note">${esc(appName(pkg))} usually takes videos up to ${limitMb} MB.</p>${mi("fit", '<path d="M4 14h6v6m10-10h-6V4m0 6 7-7M10 14l-7 7"/>', "Send a smaller copy")}${mi("orig", '<path d="M12 3v12M8 7l4-4 4 4M5 13v7h14v-7"/>', "Send the full video anyway")}`, "sheet-menu", k => res(k)));
+    fit = pick === "fit";
+  }
+  const needsWork = fit || needsShareCheck(item) || (NEEDS_H264.has(pkg) && item.share_ready !== true);
+  if (!needsWork) return api("/api/share/" + id, pkg ? { pkg } : {});
+  await api("/api/convert/" + id, { mode: (fit ? "sendfit:" : "send:") + pkg, title: item.title || "" });
+  toast(fit ? "Making a smaller copy…" : "Getting the video ready to share…");
+  poll();
+}
+const shareWithSound = sendVideo;   // older name
+
+/* Asks which app to send to: the installed direct targets, plus the system share sheet. Resolves with a package or "". */
+async function pickShareApp(title) {
+  const apps = await shareApps();
+  const rows = SHARE_APPS.filter(a => apps[a[0]]).map(a => mi(a[2], '<path d="M12 3v12M8 7l4-4 4 4M5 13v7h14v-7"/>', a[1])).join("");
+  return new Promise(res => openMenu(`<div class="sheet-handle"></div><div class="m-title">${esc(title || "Share to")}</div>${rows}${mi("_sheet", '<circle cx="6" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="18" cy="12" r="1.5"/>', "Other apps")}`, "sheet-menu", k => res(k === "_sheet" ? "" : k)));
+}
+
+/* Download and share: a download id → the app it goes to once it is saved. */
+const pendingShare = new Map();
+function shareWhenSaved(jobId, pkg) {
+  pendingShare.set(jobId, pkg);
+  toast(`It goes to ${pkg ? appName(pkg) : "the share sheet"} as soon as it's saved`);
+}
+window.onSharedDownloadStarted = () => {
+  show("download"); poll();
+  toast("Download started", { duration: 10000, action: "Share when done", onAction: async () => {
+    const running = (lastJobs || []).find(j => ACTIVE.includes(j.state));
+    if (!running) return toast("It has already finished. Share it from Photos.");
+    const pkg = await pickShareApp("Share when it's saved");
+    shareWhenSaved(running.id, pkg);
+  } });
+};
+
+/* Shares a converted copy as soon as its background job finishes. */
+async function shareWhenDone(jobId, srcId) {
+  for (let i = 0; i < 3600; i++) {
+    await new Promise(r => setTimeout(r, 1000));
+    let jobs; try { jobs = await api("/api/jobs"); } catch { continue; }
+    const j = jobs.find(x => x.id === jobId);
+    if (!j || j.state === "error" || j.state === "cancelled") return;
+    if (j.state === "done") {
+      await refreshHistory();
+      try { await api("/api/share/" + jobId, {}); } catch { try { await api("/api/share/" + srcId, {}); } catch (err) { toast(err.message || "Couldn't share"); } }
+      return;
+    }
+  }
+}
 async function shareChecked(id) {
   const item = libAll.find(x => x.id === id) || (await refreshHistory()).find(x => x.id === id);
-  if (!item || kindOf(item) !== "video" || item.share_ready !== false || !item.codec) return api("/api/share/" + id, {});
+  // Videos open the send screen: WhatsApp, Telegram, Instagram, Facebook, Messenger, TikTok, WeChat or any other app,
+  // each sent in a form that app plays, with sound.
+  if (item && kindOf(item) === "video") return openSheet(id, item.title);
+  if (!needsShareCheck(item)) return api("/api/share/" + id, {});
   const what = [item.codec, item.height ? item.height + "p" : ""].filter(Boolean).join(" · ");
-  openMenu(`<div class="sheet-handle"></div><div class="m-title">${esc(what)}</div><p class="ai-key-note">Some apps, like WhatsApp, may not play this format.</p>${mi("orig", ICO.share || '<path d="M12 3v12M8 7l4-4 4 4M5 13v7h14v-7"/>', "Send the original")}${mi("copy", '<path d="M4 8h9M17 8h3M4 16h3M11 16h9"/><circle cx="15" cy="8" r="2"/><circle cx="9" cy="16" r="2"/>', "Make a copy that plays everywhere")}`, "sheet-menu", async k => {
+  openMenu(`<div class="sheet-handle"></div><div class="m-title">${esc(what)}</div><p class="ai-key-note">Sound is always sent in a format every app plays.</p>${mi("orig", ICO.share || '<path d="M12 3v12M8 7l4-4 4 4M5 13v7h14v-7"/>', "Send in full quality")}${mi("copy", '<path d="M4 8h9M17 8h3M4 16h3M11 16h9"/><circle cx="15" cy="8" r="2"/><circle cx="9" cy="16" r="2"/>', "Make a copy that plays on every phone, then send")}`, "sheet-menu", async k => {
     try {
-      if (k === "orig") await api("/api/share/" + id, {});
-      if (k === "copy") { await api("/api/convert/" + id, { mode: "share", title: item.title || "" }); toast("Making a copy in the background. Your original stays as it is."); poll(); }
+      if (k === "orig") await sendVideo(id, "");
+      if (k === "copy") {
+        const r = await api("/api/convert/" + id, { mode: "share", title: item.title || "" });
+        toast("Making a copy. It opens the share sheet when ready, and your original stays as it is.");
+        poll();
+        if (r && r.id) shareWhenDone(r.id, id);
+      }
     } catch (err) { toast(err.message || "That didn't work"); }
   });
 }
@@ -2656,24 +2987,23 @@ async function openSheet(id, title) {
   triggerHaptic();
   let item = null, apps = {};
   item = libAll.find(x => x.id === id) || (await refreshHistory()).find(x => x.id === id) || null;
-  try { apps = await api("/api/apps"); } catch {}
+  apps = await shareApps();
   const isVideo = !!item && kindOf(item) === "video";
 
-  $("#sheetTitle").textContent = "Send or convert";
+  $("#sheetTitle").textContent = "Send to";
   $("#sheetSub").textContent = (item && item.title) || title || "";
 
   let note = "";
   if (isVideo) {
     if (item.share_ready === true) {
-      note = `<div class="sheet-note ok">${esc([item.codec, item.height ? item.height + "p" : ""].filter(Boolean).join(" · "))} · plays in WeChat, WhatsApp and Telegram.</div>`;
+      note = `<div class="sheet-note ok">${esc([item.codec, item.height ? item.height + "p" : ""].filter(Boolean).join(" · "))} · plays in every app.</div>`;
     } else if (item.codec) {
-      note = `<div class="sheet-note warn">${esc([item.codec, item.height ? item.height + "p" : ""].filter(Boolean).join(" · "))} · some chat apps cannot play this. Make a share-ready copy first.</div>`;
+      note = `<div class="sheet-note warn">${esc([item.codec, item.height ? item.height + "p" : ""].filter(Boolean).join(" · "))} · sound is fixed automatically when you send it. If a phone can't play the picture, make a share-ready copy below.</div>`;
     } else {
       note = `<div class="sheet-note">Format not checked. If a chat app cannot play this file, make a share-ready copy below.</div>`;
     }
   }
-  const targets = [["wechat", "WeChat", "com.tencent.mm"], ["whatsapp", "WhatsApp", "com.whatsapp"], ["telegram", "Telegram", "org.telegram.messenger"]]
-    .filter(t => apps[t[0]]);
+  const targets = SHARE_APPS.filter(t => apps[t[0]]);
   const appBtns = targets.map(t => `<button type="button" class="sheet-app" data-pkg="${t[2]}">${t[1]}</button>`).join("")
     + `<button type="button" class="sheet-app more" data-pkg="">More apps</button>`;
   const convert = isVideo ? `
@@ -2687,6 +3017,7 @@ async function openSheet(id, title) {
       <small>Up to 720p with a lower bitrate, for apps that limit file size.</small>
     </button>` : "";
   $("#sheetBody").innerHTML = note + `<div class="sheet-apps">${appBtns}</div>` + convert;
+  stagger($("#sheetBody"), ".sheet-note, .sheet-app, .sheet-sep, .sheet-opt");
   $("#sheetBody").dataset.id = id;
   sheet.hidden = false;
 }
@@ -2699,13 +3030,13 @@ $("#sheetBody").addEventListener("click", async e => {
   try {
     if (app) {
       closeSheet();
-      await api("/api/share/" + id, app.dataset.pkg ? { pkg: app.dataset.pkg } : {});
+      await sendVideo(id, app.dataset.pkg || "");
     } else if (opt && !opt.disabled) {
       closeSheet();
-      await api("/api/convert/" + id, { mode: opt.dataset.mode, title: (libAll.find(e => e.id === id) || {}).title || "" });
-      toast("Converting in the background");
-      show("download");
+      const r = await api("/api/convert/" + id, { mode: opt.dataset.mode, title: (libAll.find(e => e.id === id) || {}).title || "" });
+      toast("Making the copy. The share sheet opens when it's ready.");
       poll();
+      if (r && r.id) shareWhenDone(r.id, id);
     }
   } catch (err) {
     toast(err.message || "That didn't work");
@@ -2752,7 +3083,7 @@ function boot() {
   loadLib();
   if (params.get("open") || params.get("view")) setTimeout(() => window.onOrbitNotification(params.get("open"), params.get("view")), 300);
   if (params.get("url")) { show("download"); urlEl.value = params.get("url"); fetchInfo(); }
-  else if (params.has("shared")) { show("download"); toast("Download started in background"); }
+  else if (params.has("shared")) { setTimeout(() => window.onSharedDownloadStarted(), 400); }
   else if (!params.has("shot")) checkClip();
 }
 boot();

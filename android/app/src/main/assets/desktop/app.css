@@ -301,6 +301,8 @@ body.selecting .fast-scroll, body[data-view="settings"] .fast-scroll { display: 
 .custom-select-wrap select:disabled { opacity: 0.5; }
 .select-chevron { position: absolute; right: 16px; top: 16px; width: 20px; height: 20px; pointer-events: none; color: var(--dim); }
 .btn-download { width: 100%; height: 52px; }
+.btn-dlshare { width: 100%; height: 48px; margin-top: 8px; display: flex; align-items: center; justify-content: center; gap: 10px; }
+.btn-dlshare svg { width: 20px; height: 20px; }
 .quality-hint { margin-top: 12px; font-size: 0.8rem; color: var(--dim); }
 .share-toggle { display: flex; align-items: flex-start; gap: 12px; margin-top: 14px; cursor: pointer; }
 .share-toggle input { position: absolute; opacity: 0; pointer-events: none; }
@@ -751,5 +753,75 @@ body.viewing .status-scrim { display: none; }
 .bubble-text { font-size: 0.88rem; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 body.viewing .float-bubble { display: none; }
 body.drop::after { content: "Drop a link to download"; position: fixed; inset: 12px; z-index: 200; display: flex; align-items: center; justify-content: center; border: 2px dashed var(--accent); border-radius: 28px; background: rgba(0, 0, 0, 0.8); color: var(--accent); font-weight: 500; }
+
+/* ---------------- motion & feedback (v4) ---------------- */
+:root {
+  --ease-emph: cubic-bezier(.2, 0, 0, 1);          /* Material emphasized: things arriving */
+  --ease-exit: cubic-bezier(.3, 0, .8, .15);       /* Material emphasized accelerate: things leaving */
+}
+/* Screens fade through: the new one rises in slightly while it fades up. */
+@keyframes fadeThrough { from { opacity: 0; transform: translateY(10px) scale(.992); } to { opacity: 1; transform: none; } }
+.view.on { animation: fadeThrough .3s var(--ease-emph) both; }
+
+/* Ripple */
+.rip-host { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; z-index: 0; }
+.rip { position: absolute; border-radius: 50%; background: currentColor; opacity: .14; transform: scale(0); animation: ripIn .45s var(--ease-emph) forwards; pointer-events: none; }
+.rip.out { opacity: 0; transition: opacity .35s ease-out; }
+@keyframes ripIn { to { transform: scale(1); } }
+.solid .rip, .tonal-btn .rip, .seg button.on .rip, .sb-act .rip { opacity: .2; }
+
+/* Snackbar */
+.toast { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 6px 8px 6px 16px; border-radius: 12px; background: #e3e3e3; color: #1b1b1b; box-shadow: 0 4px 18px rgba(0, 0, 0, .45); text-align: left; touch-action: pan-y; transition: opacity .2s, transform .3s var(--ease-emph); }
+.toast.on { pointer-events: auto; }
+.toast .sb-msg { flex: 1; min-width: 0; padding: 7px 8px 7px 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.toast .sb-act { flex: none; height: 36px; padding: 0 12px; border-radius: 18px; color: #0b57d0; font-weight: 600; font-size: .86rem; }
+.toast .sb-act:active { background: rgba(11, 87, 208, .1); }
+.toast:not(:has(.sb-act)) { padding-right: 16px; }
+.toast.err .sb-act { color: #b3261e; }
+
+/* Sheets */
+.ghost-out { pointer-events: none !important; z-index: 170 !important; }
+.sheet { animation: sheetUp .34s var(--ease-emph); }
+.menu.sheet-menu { animation: sheetUp .34s var(--ease-emph); }
+.sheet-handle, .sheet-grip { width: 36px; height: 4px; opacity: .5; }
+.sheet-opt, .sheet-app, .m-item { transition: transform .14s var(--ease-emph), background .15s; }
+.sheet-opt:active, .sheet-app:active { transform: scale(.98); }
+.sheet-app:active { background: var(--surface-active); }
+.sheet-opt:active { background: var(--surface-active); }
+
+/* Buttons: a touch springier press, and the selected segment slides its colour in. */
+.solid, .tonal-btn, .ghost-btn, .chip, .iconbtn, .sheet-app { transition: transform .18s var(--ease-emph), background .2s, filter .15s, color .2s; }
+.solid:active, .tonal-btn:active, .ghost-btn:active, .chip:active, .iconbtn:active { transform: scale(.95); }
+.seg button, .search-seg button { transition: background .25s var(--ease-emph), color .25s; }
+.solid:disabled, .tonal-btn:disabled { opacity: .45; transform: none; }
+
+/* Download cards */
+.q { transition: background .25s; }
+.q.done .ico { animation: pop .38s var(--ease-emph); }
+.q.error { background: var(--err-bg); }
+
+/* ---------------- more motion (v5) ---------------- */
+/* Lists arrive one item after another. */
+@keyframes staggerIn { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+.stg { animation: staggerIn .42s var(--ease-emph) both; animation-delay: calc(var(--i, 0) * 32ms); }
+/* Swiped cards follow the finger; they settle back with a spring when let go too early. */
+.n-card, .q { will-change: transform; touch-action: pan-y; }
+/* Live progress in the notifications screen glides instead of jumping. */
+.n-bar i { transition: width .6s var(--ease-emph); }
+/* The empty states breathe a little. */
+#qEmpty .logo, #nEmpty svg, .empty-ico { animation: float 3.6s ease-in-out infinite; }
+/* Unread dot pulses once so a new notice catches the eye. */
+@keyframes dotPulse { 0% { box-shadow: 0 0 0 0 var(--accent-glow); } 100% { box-shadow: 0 0 0 10px transparent; } }
+.n-dot { animation: dotPulse 1.6s ease-out 2; }
+/* Thumbnails in the grid and cards fade and settle in when they load. */
+.n-thumb img { animation: fadeIn .35s ease-out both; }   /* not grid cells: they are recycled while scrolling */
+/* A finished download card flashes softly in the accent colour. */
+@keyframes doneFlash { 0% { box-shadow: inset 0 0 0 2px var(--accent-border); } 100% { box-shadow: inset 0 0 0 0 transparent; } }
+.q.done { animation: doneFlash 1.2s ease-out 1; }
+/* Dock buttons give a quick press-down. */
+.nav-btn:active, .dock-search:active { transform: scale(.94); transition: transform .12s; }
+/* The download preview's thumbnail eases its zoom for a "living" feel. */
+.preview .p-thumb img { animation: thumbIn .9s var(--ease-emph) both; }
+@keyframes thumbIn { from { transform: scale(1.06); opacity: .4; } to { transform: none; opacity: 1; } }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; } }

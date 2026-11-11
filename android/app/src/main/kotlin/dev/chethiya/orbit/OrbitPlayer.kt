@@ -64,6 +64,7 @@ class OrbitPlayer(private val activity: MainActivity, private val root: FrameLay
                 send(JSONObject().put("ev", "first"))
             }
             override fun onPlayerError(error: PlaybackException) {
+                android.util.Log.w("OrbitPlayer", "Playback failed: ${error.errorCodeName}", error)
                 send(JSONObject().put("ev", "error").put("msg", error.errorCodeName))
             }
         })
@@ -110,12 +111,17 @@ class OrbitPlayer(private val activity: MainActivity, private val root: FrameLay
 
     fun close() {
         stop()
-        web.setBackgroundColor(Color.BLACK)
+        web.setBackgroundColor(APP_BG)
     }
 
     /** The viewer needs the page transparent while it is on screen, video or not. */
     fun setViewerOpen(open: Boolean) {
-        web.setBackgroundColor(if (open) Color.TRANSPARENT else Color.BLACK)
+        web.setBackgroundColor(if (open) Color.TRANSPARENT else APP_BG)
+    }
+
+    companion object {
+        /** The page background behind the WebView. */
+        val APP_BG = Color.BLACK
     }
 
     fun play() {

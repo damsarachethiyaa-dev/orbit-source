@@ -154,6 +154,10 @@
               <span>Start Download</span>
               <svg viewBox="0 0 24 24"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 20h16"/></svg>
             </button>
+            <button type="button" class="ghost-btn btn-dlshare" id="dlShare">
+              <svg viewBox="0 0 24 24"><path d="M18 8a3 3 0 1 0-2.8-4M6 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm12 7a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg>
+              <span>Download &amp; share</span>
+            </button>
           </div>
           <p class="quality-hint" id="qualityHint">Saved at the quality you pick, without re-compressing.</p>
         </div>
@@ -431,6 +435,21 @@
           <span class="st-body"><b>Automatic download</b><small>Starts as soon as a link has been read</small></span>
           <span class="switch"><input type="checkbox" id="setAutoDownload"><span class="slider"></span></span>
         </label>
+        <label class="st-row">
+          <span class="st-ico"><svg viewBox="0 0 24 24"><path d="M2 8.5a15 15 0 0 1 20 0M5.5 12a10 10 0 0 1 13 0M9 15.5a5 5 0 0 1 6 0"/><circle cx="12" cy="19" r="1"/></svg></span>
+          <span class="st-body"><b>Wi-Fi only</b><small>Downloads wait while you're on mobile data</small></span>
+          <span class="switch"><input type="checkbox" id="setWifiOnly"><span class="slider"></span></span>
+        </label>
+        <button type="button" class="st-row" id="setAudioFmt">
+          <span class="st-ico"><svg viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></span>
+          <span class="st-body"><b>Audio format</b><small id="setAudioFmtVal">MP3</small></span>
+          <svg class="st-chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+        </button>
+        <label class="st-row">
+          <span class="st-ico"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 13h4M13 13h4M7 16h10"/></svg></span>
+          <span class="st-body"><b>Subtitles</b><small>Adds subtitles in your language to videos when the site has them</small></span>
+          <span class="switch"><input type="checkbox" id="setSubs"><span class="slider"></span></span>
+        </label>
         <div class="st-row" id="setBatteryCard">
           <span class="st-ico"><svg viewBox="0 0 24 24"><rect x="2" y="7" width="17" height="10" rx="2"/><path d="M22 11v2"/></svg></span>
           <span class="st-body"><b>Background downloads</b><small id="setBatteryDesc">Checking…</small></span>
@@ -464,6 +483,10 @@
           <button type="button" class="ghost-btn" id="setChange" hidden>Change</button>
           <button type="button" class="ghost-btn" id="setOpen" hidden>Open</button>
         </div>
+        <button type="button" class="st-row" id="setFixSound">
+          <span class="st-ico"><svg viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg></span>
+          <span class="st-body"><b>Fix sound in old downloads</b><small>Makes older videos keep their sound in WhatsApp and other apps</small></span>
+        </button>
         <button type="button" class="st-row" id="setClear">
           <span class="st-ico"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></span>
           <span class="st-body"><b>Clear download list</b><small>Saved files stay on your phone</small></span>

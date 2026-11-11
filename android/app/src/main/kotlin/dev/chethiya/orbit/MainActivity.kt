@@ -184,7 +184,7 @@ class MainActivity : AppCompatActivity() {
         resumeInterruptedDownloads()
 
         webView = WebView(this).apply {
-            setBackgroundColor(Color.BLACK)
+            setBackgroundColor(OrbitPlayer.APP_BG)
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
             overScrollMode = WebView.OVER_SCROLL_NEVER
@@ -506,7 +506,7 @@ class MainActivity : AppCompatActivity() {
             val quoted = JSONObject.quote(sharedLink)
             webView.post {
                 if (started) {
-                    webView.evaluateJavascript("if (window.show && window.poll) { show('download'); poll(); toast('Download started in background'); }", null)
+                    webView.evaluateJavascript("if (window.onSharedDownloadStarted) onSharedDownloadStarted(); else if (window.show && window.poll) { show('download'); poll(); toast('Download started in background'); }", null)
                 } else {
                     webView.evaluateJavascript("window.onOrbitShareLink && window.onOrbitShareLink($quoted);", null)
                 }
@@ -685,6 +685,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun playerOpen(id: String, audioOnly: Boolean) {
             val path = findFileForId(id)
+            if (path == null) android.util.Log.w("OrbitPlayer", "No file found for $id")
             runOnUiThread {
                 if (path != null) orbitPlayer.open(path, audioOnly)
                 else webView.evaluateJavascript("window.orbitPlayerEvent && window.orbitPlayerEvent({ev:'error',msg:'missing'});", null)
@@ -798,6 +799,7 @@ class MainActivity : AppCompatActivity() {
                 .put("enabled", androidx.core.app.NotificationManagerCompat.from(this).areNotificationsEnabled())
             path == "/api/notices/read" -> { OrbitEngine.markNoticesRead(applicationContext); JSONObject().put("ok", true) }
             path == "/api/notices/clear" -> { OrbitEngine.clearNotices(applicationContext); JSONObject().put("ok", true) }
+            path == "/api/notices/remove" -> { OrbitEngine.removeNotice(applicationContext, body.optString("id"), body.optLong("t")); JSONObject().put("ok", true) }
             path == "/api/notices/settings" -> {
                 runOnUiThread {
                     startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName))
@@ -892,16 +894,20 @@ class MainActivity : AppCompatActivity() {
             path == "/api/history" && method == "GET" -> {
                 val arr = readHistory()
                 val out = JSONArray()
+                val gone = ArrayList<String>()
                 for (i in 0 until arr.length()) {
                     val item = arr.optJSONObject(i) ?: continue
                     val filePath = item.optString("file")
                     val exists = OrbitEngine.mediaExists(this, filePath)
+                    // Deleted outside Orbit (gallery, file manager): drop the entry instead of showing a "Missing" tile.
+                    if (!exists && OrbitEngine.historyItemGone(this, item)) { gone += item.optString("id"); continue }
                     val copy = JSONObject(item.toString())
                     copy.put("exists", exists)
                     val q = copy.optString("quality")
                     if (exists && q != "image" && q != "photo") copy.put("dur", MediaLibrary.durationOf(applicationContext, filePath))
                     out.put(copy)
                 }
+                if (gone.isNotEmpty()) OrbitEngine.removeHistoryEntries(applicationContext, gone.toSet())
                 out
             }
             path == "/api/history" && method == "DELETE" -> {
@@ -932,6 +938,9 @@ class MainActivity : AppCompatActivity() {
             put("default_quality", currentDefaultQuality())
             put("auto_download", prefs().getBoolean("auto_download", false))
             put("share_ready", OrbitEngine.currentShareReady(this@MainActivity))
+            put("wifi_only", prefs().getBoolean("wifi_only", false))
+            put("audio_format", prefs().getString("audio_format", "mp3"))
+            put("subtitles", prefs().getBoolean("subtitles", false))
             put("version", BuildConfig.VERSION_NAME)
             put("build", if (BuildConfig.DEBUG) "Review build" else "Release build")
             put("yt_dlp", OrbitEngine.ytDlpVersion)
@@ -954,6 +963,9 @@ class MainActivity : AppCompatActivity() {
         if (body.has("share_ready")) {
             edit.putBoolean("share_ready", body.optBoolean("share_ready", true))
         }
+        if (body.has("wifi_only")) edit.putBoolean("wifi_only", body.optBoolean("wifi_only", false))
+        if (body.has("audio_format")) edit.putString("audio_format", if (body.optString("audio_format") == "m4a") "m4a" else "mp3")
+        if (body.has("subtitles")) edit.putBoolean("subtitles", body.optBoolean("subtitles", false))
         if (body.has("save_dir")) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 throw IllegalArgumentException("Android saves media in Pictures, Movies and Music folders.")
@@ -1036,7 +1048,7 @@ class MainActivity : AppCompatActivity() {
 
         val cookies = OrbitEngine.cookiesForUrl(this, url)
         val vimeo = if (cookies == null) OrbitEngine.resolveVimeo(url) else null
-        val req = YoutubeDLRequest(vimeo?.directVideoUrl ?: url).apply {
+        val req = YoutubeDLRequest(if (vimeo != null) OrbitEngine.vimeoPlayerUrl(url) ?: vimeo.directVideoUrl else url).apply {
             cookies?.let { addOption("--cookies", it.absolutePath) }
             addOption("--no-playlist")
             addOption("--socket-timeout", "20")
@@ -1081,8 +1093,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
         // Sound-only sources (SoundCloud and the like) have formats but no video track at all.
+        // Only when every format says "none" for video. Facebook and others leave the codec blank on real videos.
         val audioOnly = !info.formats.isNullOrEmpty() && heightsSet.isEmpty() &&
-            info.formats!!.none { (it.vcodec ?: "").lowercase(Locale.ROOT).let { v -> v.isNotBlank() && v != "none" } }
+            info.formats!!.all { (it.vcodec ?: "").lowercase(Locale.ROOT) == "none" }
         val maxHeight = heightsSet.firstOrNull() ?: 0
         val maxCodec = codecByHeight[maxHeight] ?: if (h264Max == maxHeight) "H.264" else ""
 
@@ -1095,6 +1108,40 @@ class MainActivity : AppCompatActivity() {
         val thumb = info.thumbnail ?: info.thumbnails?.lastOrNull()?.url ?: ""
         val heightsArr = JSONArray()
         heightsSet.forEach { heightsArr.put(it) }
+
+        // Estimated download size per quality, picked the way the download picks (highest resolution up to the
+        // cap, H.264 first at the same resolution, AAC sound), so the quality list can show "1080p · 48 MB".
+        val durationSec = (vimeo?.duration ?: info.duration).toDouble()
+        fun sizeOf(f: com.yausername.youtubedl_android.mapper.VideoFormat): Long = when {
+            f.fileSize > 0 -> f.fileSize
+            f.fileSizeApproximate > 0 -> f.fileSizeApproximate
+            f.tbr > 0 && durationSec > 0 -> (f.tbr * 1000 / 8 * durationSec).toLong()
+            else -> 0L
+        }
+        val formats = info.formats.orEmpty()
+        val audioFormats = formats.filter { (it.vcodec ?: "") == "none" && (it.acodec ?: "none") != "none" }
+        val bestAudio = audioFormats.filter { (it.acodec ?: "").startsWith("mp4a") }.maxByOrNull { it.abr }
+            ?: audioFormats.maxByOrNull { it.abr }
+        val audioBytes = bestAudio?.let { sizeOf(it) } ?: 0L
+        val sizes = JSONObject()
+        fun videoBytes(cap: Int?): Long {
+            val all = formats.filter { (it.vcodec ?: "none") != "none" && it.height > 0 && (cap == null || it.height <= cap) }
+            // yt-dlp prefers direct (https) formats over HLS playlists, whose sizes are only guesses.
+            val isHls = { f: com.yausername.youtubedl_android.mapper.VideoFormat -> (f.url ?: "").contains(".m3u8") || !f.manifestUrl.isNullOrBlank() }
+            val vids = all.filterNot(isHls).ifEmpty { all }
+            val top = vids.maxOfOrNull { it.height } ?: return 0L
+            // Same order as the download's format sort: resolution, then frame rate, then H.264.
+            val atTop = vids.filter { it.height == top }
+            val topFps = atTop.maxOfOrNull { it.fps } ?: 0
+            val atFps = atTop.filter { it.fps == topFps }
+            val pick = atFps.firstOrNull { (it.vcodec ?: "").startsWith("avc") } ?: atFps.maxByOrNull { it.tbr } ?: return 0L
+            val muxed = (pick.acodec ?: "none") != "none"
+            return sizeOf(pick).takeIf { it > 0 }?.let { if (muxed) it else it + audioBytes } ?: 0L
+        }
+        videoBytes(null).takeIf { it > 0 }?.let { sizes.put("best", it) }
+        listOf(2160, 1440, 1080, 720, 480).forEach { h -> videoBytes(h).takeIf { it > 0 }?.let { sizes.put(h.toString(), it) } }
+        // MP3 is re-encoded at the best VBR setting, roughly 245 kb/s.
+        if (durationSec > 0) sizes.put("audio", (245_000 / 8 * durationSec).toLong())
 
         return JSONObject().apply {
             put("title", vimeo?.title ?: info.title ?: "Untitled video")
@@ -1109,6 +1156,7 @@ class MainActivity : AppCompatActivity() {
             put("imageUrls", JSONArray())
             put("type", "video")
             put("audioOnly", audioOnly)
+            put("sizes", sizes)
         }
     }
 
@@ -1196,12 +1244,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startConversion(sourceId: String, mode: String, title: String = ""): JSONObject {
-        if (OrbitEngine.findMediaPath(this, sourceId) == null) {
+        if (mode != "fixall" && OrbitEngine.findMediaPath(this, sourceId) == null) {
             throw IllegalArgumentException("The original file is no longer on this device.")
         }
         if (!OrbitEngine.ffmpegReady) throw IllegalArgumentException("The video converter is still starting. Try again in a few seconds.")
+        val sendPkg = if (mode.startsWith("sound:") || mode.startsWith("send:") || mode.startsWith("sendfit:")) mode.substringAfter(":") else ""
+        if (sendPkg.isNotEmpty() && sendPkg !in shareTargets.values) throw IllegalArgumentException("Unsupported share target.")
+        val jobId = UUID.randomUUID().toString().substring(0, 8)
         val intent = Intent(this, DownloadService::class.java).apply {
             action = DownloadService.ACTION_CONVERT
+            putExtra(DownloadService.EXTRA_JOB_ID, jobId)
             putExtra(DownloadService.EXTRA_SOURCE_ID, sourceId)
             putExtra(DownloadService.EXTRA_MODE, mode)
             if (title.isNotBlank()) putExtra(DownloadService.EXTRA_TITLE, title)
@@ -1211,7 +1263,7 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             throw IllegalArgumentException("Android blocked the background task. Keep Orbit open and try again.")
         }
-        return JSONObject().put("ok", true)
+        return JSONObject().put("ok", true).put("id", jobId)
     }
 
     private fun cancelJob(id: String) {
@@ -1267,6 +1319,7 @@ class MainActivity : AppCompatActivity() {
         val paths = ids.flatMap { allPathsFor(it) }
         if (paths.isEmpty()) throw IllegalArgumentException("File not found on device.")
         if (pkg != null && pkg !in shareTargets.values) throw IllegalArgumentException("Unsupported share target.")
+        OrbitEngine.markSharing()
         runOnUiThread {
             try {
                 val uris = ArrayList(paths.map { OrbitEngine.mediaUri(this, it) })
@@ -1297,11 +1350,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private val shareTargets = linkedMapOf(
-        "wechat" to "com.tencent.mm",
-        "whatsapp" to "com.whatsapp",
-        "telegram" to "org.telegram.messenger"
-    )
+    private val shareTargets = SharePolicy.targets
 
     private fun isInstalled(pkg: String): Boolean = try {
         packageManager.getPackageInfo(pkg, 0)
@@ -1313,6 +1362,8 @@ class MainActivity : AppCompatActivity() {
     private fun installedShareTargets(): JSONObject {
         val o = JSONObject()
         shareTargets.forEach { (name, pkg) -> o.put(name, isInstalled(pkg)) }
+        // Usual size limits by package, so the page can offer a smaller copy before sending.
+        o.put("_limits", JSONObject().apply { SharePolicy.limitsMb.forEach { (pkg, mb) -> put(pkg, mb) } })
         return o
     }
 
@@ -1722,6 +1773,11 @@ class MainActivity : AppCompatActivity() {
     }
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
+        // Leaving because a share sheet or chat app is opening is not "leaving to watch elsewhere": no small window then.
+        if (System.currentTimeMillis() < OrbitEngine.sharingUntil) {
+            if (::orbitPlayer.isInitialized) orbitPlayer.pause()
+            return
+        }
         if (::orbitPlayer.isInitialized && pipPrefOn() && orbitPlayer.isPlayingVideo()) enterPip()
     }
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {

@@ -11,8 +11,8 @@ android {
     applicationId = "dev.chethiya.orbit"
     minSdk = 24
     targetSdk = 34
-    versionCode = 127
-    versionName = "1.0.27"
+    versionCode = 128
+    versionName = "1.0.28"
     // Only for measuring on a device: -Porbit.devtools=true. Never set for a published build.
     // Optional shared AI server (see server/ai-proxy). Empty means users add their own Gemini key.
     buildConfigField("String", "AI_PROXY_URL", "\"" + (providers.environmentVariable("ORBIT_AI_PROXY").orNull ?: "") + "\"")
@@ -43,6 +43,8 @@ android {
       // Use the Android debug key so a source checkout builds without release secrets.
       applicationIdSuffix = ".review"
       versionNameSuffix = "-review"
+      // Test builds also run on the x86_64 Android emulator; the release APK stays ARM-only and small.
+      ndk { abiFilters += "x86_64" }
     }
     release {
       isMinifyEnabled = false
@@ -87,4 +89,7 @@ dependencies {
   implementation(libs.androidx.biometric)
   implementation(libs.media3.exoplayer)
   implementation(libs.media3.ui)
+  implementation(libs.media3.transformer)
+  implementation(libs.media3.effect)
+  testImplementation(libs.junit)
 }
