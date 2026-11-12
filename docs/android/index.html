@@ -127,11 +127,19 @@ body.ready .intro { transform: translateY(-101%); }
 .site i { width: 24px; height: 24px; background: var(--dim); -webkit-mask: var(--m) center/contain no-repeat; mask: var(--m) center/contain no-repeat; }
 
 /* ---------- feature cards ---------- */
-.more { padding: 140px var(--pad) 120px; }
+/* the feature cards: the section pins and the row slides sideways as you scroll */
+.more { position: relative; height: 340vh; }
+.more-pin { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; justify-content: center; gap: 44px; overflow: hidden; padding: 0 var(--pad); }
+.more-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 30px; }
+.more-count { font-weight: 300; font-size: clamp(1.1rem, 2vw, 1.6rem); color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.more-count b { font-weight: 400; color: var(--fg); }
+.more-bar { height: 2px; background: var(--line); border-radius: 1px; overflow: hidden; }
+.more-bar i { display: block; height: 100%; width: 100%; background: var(--accent); transform-origin: 0 50%; transform: scaleX(0); }
+.cnum { position: absolute; right: 22px; top: 18px; font-weight: 200; font-size: 3.6rem; line-height: 1; color: rgba(255,255,255,.07); transform: translateZ(10px); }
 .more h2 { font-weight: 300; font-size: clamp(2rem, 4.6vw, 4.2rem); line-height: 1.04; letter-spacing: -.03em; max-width: 15em; }
 .more h2 em { font-style: normal; color: var(--faint); }
-.cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 60px; perspective: 1400px; }
-.card { position: relative; min-height: 250px; padding: 26px; border-radius: 30px; background: rgba(22, 22, 22, .78); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border: 1px solid var(--line); display: flex; flex-direction: column; justify-content: space-between; transform-style: preserve-3d; transition: transform .6s var(--ease), border-color .3s; overflow: hidden; }
+.cards { display: flex; gap: 16px; width: max-content; perspective: 1400px; will-change: transform; }
+.card { position: relative; flex: none; width: min(400px, 78vw); min-height: 340px; padding: 26px; border-radius: 30px; background: rgba(22, 22, 22, .78); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border: 1px solid var(--line); display: flex; flex-direction: column; justify-content: space-between; transform-style: preserve-3d; transition: transform .6s var(--ease), border-color .3s; overflow: hidden; }
 .card:hover { border-color: var(--accent-border); transition: transform .12s linear, border-color .3s; }
 .card::before { content: ""; position: absolute; inset: 0; background: radial-gradient(380px circle at var(--mx, 50%) var(--my, 0%), rgba(168, 199, 250, .14), transparent 60%); opacity: 0; transition: opacity .3s; pointer-events: none; }
 .card:hover::before { opacity: 1; }
@@ -164,13 +172,25 @@ body.ready .intro { transform: translateY(-101%); }
 footer { padding: 26px var(--pad) 100px; border-top: 1px solid var(--line); color: var(--faint); font-size: .85rem; display: flex; flex-wrap: wrap; gap: 10px 30px; justify-content: space-between; background: #000; }
 footer a:hover { color: var(--accent); }
 
+/* ---------- scroll motion ---------- */
+html.lenis, html.lenis body { height: auto; }
+.lenis.lenis-smooth { scroll-behavior: auto !important; }
+.progress { position: fixed; z-index: 40; left: 0; top: 0; height: 2px; width: 100%; background: var(--accent); transform-origin: 0 50%; transform: scaleX(0); box-shadow: 0 0 12px var(--accent); }
+/* words light up one by one as the paragraph passes */
+.words .w { opacity: .16; transition: opacity .25s linear; }
+.words .w.on { opacity: 1; }
+/* headings ride slightly slower than the page, and blur in */
+[data-drift] { will-change: transform, opacity, filter; }
+.marquee .track { will-change: transform; }
+.shout .track { animation: none; will-change: transform; }
+
 @media (max-width: 860px) {
   .hero .foot { flex-direction: column; align-items: flex-start; }
   .glass { display: none; }
   .hero { justify-content: flex-start; gap: 46vh; }
   .hero .foot { padding-bottom: 80px; }
   .chapter { justify-content: flex-end; }
-  .cards { grid-template-columns: 1fr; } .card { min-height: 190px; }
+  .card { min-height: 280px; } .more-head { flex-direction: column; align-items: flex-start; gap: 14px; }
   .faq { grid-template-columns: 1fr; gap: 20px; }
   .brand { font-size: 1.2rem; }
 }
@@ -181,6 +201,7 @@ footer a:hover { color: var(--accent); }
 </style>
 </head>
 <body>
+<div class="progress" id="progress" aria-hidden="true"></div>
 <div class="intro" aria-hidden="true"><span class="glyph"><svg viewBox="0 0 64 64"><path d="M52.47 30.93A20.5 20.5 0 1 1 33.07 11.53"/></svg><i></i></span><b id="count">0</b></div>
 <div class="beam" aria-hidden="true"></div>
 <div class="grain" aria-hidden="true"></div>
@@ -251,14 +272,20 @@ footer a:hover { color: var(--accent); }
   <div class="marquee" aria-label="Supported sites include"><div class="track" id="track"></div></div>
 
   <section class="more" id="more">
-    <h2 class="rv fade">Get even more with Orbit. <em>Everything a downloader should do, and a few things most don't.</em></h2>
-    <div class="cards">
-      <article class="card tilt rv fade"><span class="tag">Batch</span><div><h3>Many links at once</h3><p>Paste a batch of links or a whole playlist. Orbit queues them all, with pause and resume.</p></div></article>
-      <article class="card tilt rv fade" style="--i:1"><span class="tag">Music</span><div><h3>MP3 or M4A</h3><p>Save just the audio, with cover art and titles inside the file.</p></div></article>
-      <article class="card tilt rv fade" style="--i:2"><span class="tag">Speed</span><div><h3>8 connections</h3><p>Downloads run in parallel, and can wait for Wi-Fi if you ask.</p></div></article>
-      <article class="card tilt rv fade"><span class="tag">Library</span><div><h3>Your own gallery</h3><p>Albums, search, trim and crop, picture-in-picture, and a private vault behind a PIN.</p></div></article>
-      <article class="card tilt rv fade" style="--i:1"><span class="tag">Subtitles</span><div><h3>Captions included</h3><p>Add subtitles in your language whenever the site has them.</p></div></article>
-      <article class="card tilt rv fade" style="--i:2"><span class="tag">One tap</span><div><h3>Download and share</h3><p>Pick the app first. The video goes there as soon as it is saved.</p></div></article>
+    <div class="more-pin">
+      <div class="more-head">
+        <h2 class="rv fade">Get even more with Orbit. <em>Everything a downloader should do, and a few things most don't.</em></h2>
+        <span class="more-count"><b id="moreNum">01</b> / 06</span>
+      </div>
+      <div class="cards" id="cards">
+        <article class="card tilt"><span class="tag">Batch</span><span class="cnum">01</span><div><h3>Many links at once</h3><p>Paste a batch of links or a whole playlist. Orbit queues them all, with pause and resume.</p></div></article>
+        <article class="card tilt"><span class="tag">Music</span><span class="cnum">02</span><div><h3>MP3 or M4A</h3><p>Save just the audio, with cover art and titles inside the file.</p></div></article>
+        <article class="card tilt"><span class="tag">Speed</span><span class="cnum">03</span><div><h3>8 connections</h3><p>Downloads run in parallel, and can wait for Wi-Fi if you ask.</p></div></article>
+        <article class="card tilt"><span class="tag">Library</span><span class="cnum">04</span><div><h3>Your own gallery</h3><p>Albums, search, trim and crop, picture-in-picture, and a private vault behind a PIN.</p></div></article>
+        <article class="card tilt"><span class="tag">Subtitles</span><span class="cnum">05</span><div><h3>Captions included</h3><p>Add subtitles in your language whenever the site has them.</p></div></article>
+        <article class="card tilt"><span class="tag">One tap</span><span class="cnum">06</span><div><h3>Download and share</h3><p>Pick the app first. The video goes there as soon as it is saved.</p></div></article>
+      </div>
+      <div class="more-bar"><i id="moreBar"></i></div>
     </div>
   </section>
 
@@ -292,6 +319,7 @@ footer a:hover { color: var(--accent); }
   <span><a href="https://github.com/damsarachethiyaa-dev/orbit">GitHub</a> · <a href="https://github.com/damsarachethiyaa-dev/orbit/releases">Releases</a></span>
 </footer>
 
+<script src="js/lenis.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
 (() => {
@@ -491,7 +519,93 @@ footer a:hover { color: var(--accent); }
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { lastDraw = -1; });
   } catch (e) { canvas.style.display = "none"; }
 
-  function frame(time) { if (render) render(time); if (!calm) requestAnimationFrame(frame); }
+  /* ================= smooth scrolling + scroll-driven motion ================= */
+  let lenis = null, velocity = 0;
+  if (!calm && window.Lenis) {
+    lenis = new Lenis({ lerp: .085, smoothWheel: true, wheelMultiplier: 1, touchMultiplier: 1.4 });
+    lenis.on("scroll", e => { velocity = e.velocity || 0; });
+    // in-page links glide instead of jumping
+    $$('a[href^="#"]').forEach(a => a.addEventListener("click", e => {
+      const id = a.getAttribute("href"); if (id.length < 2 && id !== "#") return;
+      const target = id === "#" || id === "#top" ? 0 : $(id); if (target === null) return;
+      e.preventDefault(); setMenu(false); lenis.scrollTo(target, { duration: 1.6, easing: t => 1 - Math.pow(1 - t, 4) });
+    }));
+  }
+  // the sections each effect watches
+  const progressBar = $("#progress"), heroH1 = $("#hero .display"), heroFoot = $("#hero .foot");
+  const chapters = $$(".chapter").map(c => ({ el: c, h: $(".display", c), p: $("p", c) }));
+  const more = $("#more"), cards = $("#cards"), moreBar = $("#moreBar"), moreNum = $("#moreNum"), cardEls = $$("#cards .card");
+  const marquee = $(".marquee .track"), shout = $(".shout .track"), finalH = $(".final .display"), statNum = $(".stat .num");
+  // words light up one at a time
+  // per-frame transforms must not also be eased by CSS transitions, or they lag behind the scroll
+  chapters.forEach(({ p }) => { if (p) p.style.transition = "opacity 1s cubic-bezier(.2,0,0,1)"; });
+  cardEls.forEach(c => { c.style.transition = "border-color .3s"; });
+  if (!calm) $$(".stat p, .faq > p, .chapter p").forEach(p => {
+    p.classList.add("words");
+    p.innerHTML = p.innerHTML.split(/(\s+|<[^>]+>[^<]*<\/[^>]+>)/).map(w => !w.trim() ? w : w.startsWith("<") ? w.replace(/>([^<]*)</, (m, s) => `><span class="w">${s}</span><`) : `<span class="w">${w}</span>`).join("");
+  });
+  const wordGroups = $$(".words").map(p => ({ p, ws: $$(".w", p) }));
+  let marqueeX = 0, shoutX = 0, lastScroll = 0;
+
+  function scrollFx(time) {
+    const y = scrollY, vh = innerHeight, max = document.documentElement.scrollHeight - vh;
+    const v = lenis ? velocity : (y - lastScroll); lastScroll = y;
+    progressBar.style.transform = `scaleX(${max > 0 ? y / max : 0})`;
+    // hero lifts away: the title rises faster than the page and fades, the rest follows behind
+    const hp = clamp(y / vh, 0, 1);
+    heroH1.style.transform = `translate3d(0, ${-hp * 120}px, 0) scale(${1 - hp * .06})`;
+    heroH1.style.opacity = 1 - hp * 1.1;
+    heroFoot.style.transform = `translate3d(0, ${hp * 60}px, 0)`; heroFoot.style.opacity = 1 - hp * 1.4;
+    // each chapter title slides in from the side and blurs into focus as it reaches the middle
+    chapters.forEach(({ el, h, p }, i) => {
+      const r = el.getBoundingClientRect(), c = clamp(1 - (r.top + r.height * .55 - vh * .5) / vh, 0, 2);   // 0 below, 1 centred, 2 gone above
+      const enter = clamp(c, 0, 1), leave = clamp(c - 1, 0, 1), dir = i % 2 ? 1 : -1;
+      h.style.transform = `translate3d(${(1 - ease(enter)) * dir * 140 + leave * dir * -60}px, ${leave * -80}px, 0)`;
+      h.style.filter = `blur(${(1 - enter) * 10 + leave * 6}px)`;
+      h.style.opacity = clamp(enter * 1.4 - leave * 1.2, 0, 1);
+      if (p) p.style.transform = `translate3d(0, ${(1 - enter) * 50 - leave * 30}px, 0)`;
+    });
+    // words light up as their paragraph moves up through the screen
+    wordGroups.forEach(({ p, ws }) => {
+      const r = p.getBoundingClientRect(), f = clamp((vh * .88 - r.top) / (vh * .5), 0, 1), lit = Math.round(f * ws.length);
+      ws.forEach((w, i) => w.classList.toggle("on", i < lit));
+    });
+    // the big number grows into place
+    if (statNum) { const r = statNum.getBoundingClientRect(), f = clamp(1 - (r.top - vh * .2) / (vh * .7), 0, 1); statNum.style.transform = `scale(${.82 + ease(f) * .18})`; statNum.style.letterSpacing = `${(1 - f) * .08 - .04}em`; }
+    // feature cards: the pinned row slides sideways, each card tilting in as it arrives
+    if (more && cards) {
+      const r = more.getBoundingClientRect(), p = clamp(-r.top / (r.height - vh), 0, 1);
+      const pad = parseFloat(getComputedStyle(cards.parentElement).paddingLeft) || 20;
+      const travel = Math.max(0, cards.scrollWidth - (innerWidth - pad * 2));
+      cards.style.transform = `translate3d(${-travel * ease(p)}px, 0, 0)`;
+      moreBar.style.transform = `scaleX(${p})`;
+      moreNum.textContent = String(Math.min(cardEls.length, 1 + Math.floor(p * cardEls.length * .999))).padStart(2, "0");
+      cardEls.forEach(c => {
+        if (c.matches(":hover")) return;
+        const cr = c.getBoundingClientRect(), d = clamp((cr.left + cr.width / 2 - innerWidth / 2) / innerWidth, -1, 1);
+        c.style.transform = `perspective(1200px) rotateY(${d * -18}deg) translateZ(${-Math.abs(d) * 90}px)`;
+        c.style.opacity = 1 - Math.max(0, Math.abs(d) - .55) * 1.6;
+      });
+    }
+    // the site strip speeds up and leans with your scroll; "Questions?" follows the scroll direction
+    if (marquee) {
+      marqueeX -= .6 + Math.abs(v) * .35; const half = marquee.scrollWidth / 2; if (-marqueeX > half) marqueeX += half;
+      marquee.style.animation = "none"; marquee.style.transform = `translate3d(${marqueeX}px,0,0) skewX(${clamp(-v * .6, -12, 12)}deg)`;
+    }
+    if (shout) {
+      shoutX -= .8 + v * .6; const half = shout.scrollWidth / 2; if (-shoutX > half) shoutX += half; if (shoutX > 0) shoutX -= half;
+      shout.style.transform = `translate3d(${shoutX}px,0,0)`;
+    }
+    // final title zooms up out of the dark
+    if (finalH) { const r = finalH.getBoundingClientRect(), f = clamp(1 - (r.top - vh * .3) / (vh * .7), 0, 1); finalH.style.transform = `scale(${.86 + ease(f) * .14})`; finalH.style.opacity = .2 + f * .8; }
+  }
+
+  function frame(time) {
+    if (lenis) lenis.raf(time);
+    if (!calm) scrollFx(time);
+    if (render) render(time);
+    if (!calm) requestAnimationFrame(frame);
+  }
   if (calm) { frame(0); addEventListener("scroll", () => frame(performance.now()), { passive: true }); addEventListener("resize", () => frame(performance.now())); }
   else requestAnimationFrame(frame);
 })();
