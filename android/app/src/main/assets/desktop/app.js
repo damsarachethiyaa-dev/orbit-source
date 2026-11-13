@@ -18,6 +18,7 @@ const BRANDS = {
   imgur: ["imgur", "#1bb76e"], rumble: ["rumble", "#85c742"], odysee: ["odysee", "#ef1970"], kick: ["kick", "#53fc18"], bandcamp: ["bandcamp", "#1da0c3"],
   mixcloud: ["mixcloud", "#5000ff"], threads: ["threads", "#e7e9ea"], bluesky: ["bluesky", "#1185fe"], loom: ["loom", "#625df5"], ted: ["ted", "#e62b1e"],
   xiaohongshu: ["xiaohongshu", "#ff2442"], xhs: ["xiaohongshu", "#ff2442"], red: ["xiaohongshu", "#ff2442"],
+  wechat: ["wechat", "#07c160"], weixin: ["wechat", "#07c160"],
   douyin: ["douyin", "#010101"], kuaishou: ["kuaishou", "#ff4400"], kwai: ["kuaishou", "#ff4400"],
 };
 const BRAND_KEYS = Object.keys(BRANDS).sort((a, b) => b.length - a.length);
@@ -27,6 +28,8 @@ const BRAND_DOMAINS = [
   [/^(?:.+\.)?(?:youtube\.com|youtu\.be|ytimg\.com)$/, "youtube"],
   [/^(?:.+\.)?(?:facebook\.com|fb\.watch)$/, "facebook"],
   [/^(?:.+\.)?(?:twitter\.com|x\.com|twimg\.com)$/, "twitter"],
+  [/^(?:.+\.)?(?:douyin\.com|iesdouyin\.com|douyinvod\.com|douyinpic\.com)$/, "douyin"],
+  [/^(?:.+\.)?(?:weixin\.qq\.com|qpic\.cn)$/, "wechat"],
   [/^(?:.+\.)?pinterest\.com$/, "pinterest"],
   [/^(?:.+\.)?reddit\.com$/, "reddit"],
   [/^(?:.+\.)?vimeo\.com$/, "vimeo"],

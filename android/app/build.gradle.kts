@@ -11,8 +11,8 @@ android {
     applicationId = "dev.chethiya.orbit"
     minSdk = 24
     targetSdk = 34
-    versionCode = 128
-    versionName = "1.0.28"
+    versionCode = 129
+    versionName = "1.0.29"
     // Only for measuring on a device: -Porbit.devtools=true. Never set for a published build.
     // Optional shared AI server (see server/ai-proxy). Empty means users add their own Gemini key.
     buildConfigField("String", "AI_PROXY_URL", "\"" + (providers.environmentVariable("ORBIT_AI_PROXY").orNull ?: "") + "\"")
@@ -92,4 +92,5 @@ dependencies {
   implementation(libs.media3.transformer)
   implementation(libs.media3.effect)
   testImplementation(libs.junit)
+  testImplementation("org.json:json:20231013")
 }

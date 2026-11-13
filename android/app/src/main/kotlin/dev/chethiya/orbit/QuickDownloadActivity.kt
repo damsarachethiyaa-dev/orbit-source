@@ -11,6 +11,16 @@ class QuickDownloadActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // Shared video/photo files (WeChat chat videos have no link): save them straight to the library.
+        val files = SharedImport.streams(intent)
+        if (files.isNotEmpty()) {
+            val from = if (Build.VERSION.SDK_INT >= 22) referrer?.host else null
+            SharedImport.importAsync(this, files, SharedImport.sourceLabel(from))
+            Toast.makeText(applicationContext, "Orbit: saving to your library…", Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
+
         val rawText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() ?: intent.dataString
         val url = OrbitEngine.extractUrl(rawText)
 

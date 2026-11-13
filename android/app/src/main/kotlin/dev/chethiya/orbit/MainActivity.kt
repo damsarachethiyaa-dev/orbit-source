@@ -1032,6 +1032,10 @@ class MainActivity : AppCompatActivity() {
         OrbitEngine.resolveDirectImage(url)?.let { return customInfoToJson(it) }
         OrbitEngine.resolvePinterest(url)?.let { return customInfoToJson(it) }
         OrbitEngine.resolveXiaohongshu(url)?.let { return customInfoToJson(it) }
+        ChinaSites.resolveDouyin(url)?.let { return customInfoToJson(it) }
+        ChinaSites.resolveWeChat(url)?.let { return customInfoToJson(it) }
+        if (ChinaSites.isWeChatChannels(OrbitEngine.extractUrl(url) ?: url)) throw IllegalArgumentException("WeChat Channels link")
+        if (ChinaSites.isWeChatArticle(OrbitEngine.extractUrl(url) ?: url)) throw IllegalArgumentException("WeChat article without video")
 
         val ttInfo = OrbitEngine.resolveTikTok(url)
         if (ttInfo != null && ttInfo.mediaType == "image") {

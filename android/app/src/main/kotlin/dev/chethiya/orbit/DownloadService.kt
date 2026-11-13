@@ -838,11 +838,12 @@ class DownloadService : Service() {
             val directImg = OrbitEngine.resolveDirectImage(url)
             val pin = if (directImg == null) OrbitEngine.resolvePinterest(url) else null
             val xhs = if (directImg == null && pin == null) OrbitEngine.resolveXiaohongshu(url) else null
-            val tt = if (directImg == null && pin == null && xhs == null) OrbitEngine.resolveTikTok(url) else null
-            val ig = if (directImg == null && pin == null && xhs == null && tt == null) OrbitEngine.resolveInstagram(url) else null
-            val tw = if (directImg == null && pin == null && xhs == null && tt == null && ig == null) OrbitEngine.resolveTwitter(url) else null
+            val china = if (directImg == null && pin == null && xhs == null) (ChinaSites.resolveDouyin(url) ?: ChinaSites.resolveWeChat(url)) else null
+            val tt = if (directImg == null && pin == null && xhs == null && china == null) OrbitEngine.resolveTikTok(url) else null
+            val ig = if (directImg == null && pin == null && xhs == null && china == null && tt == null) OrbitEngine.resolveInstagram(url) else null
+            val tw = if (directImg == null && pin == null && xhs == null && china == null && tt == null && ig == null) OrbitEngine.resolveTwitter(url) else null
 
-            val preResolved = listOfNotNull(directImg, pin, xhs, tt, ig, tw).firstOrNull()
+            val preResolved = listOfNotNull(directImg, pin, xhs, china, tt, ig, tw).firstOrNull()
             if (preResolved != null && preResolved.mediaType == "image" && preResolved.imageUrls.isNotEmpty()) {
                 job.isImage = true
                 job.title = preResolved.title
@@ -853,7 +854,7 @@ class DownloadService : Service() {
                 return
             }
 
-            val direct = listOfNotNull(xhs, pin).firstOrNull { it.mediaType == "video" && it.directVideoUrl.isNotBlank() }
+            val direct = listOfNotNull(xhs, pin, china).firstOrNull { it.mediaType == "video" && it.directVideoUrl.isNotBlank() }
             if (direct != null) {
                 job.title = direct.title; job.site = direct.site; job.thumb = direct.thumbnail
                 finishVideo(job, downloadDirect(job, direct.directVideoUrl))
@@ -926,6 +927,8 @@ class DownloadService : Service() {
         return when {
             host.contains("xhscdn.com") || host.contains("xiaohongshu") -> "https://www.xiaohongshu.com/"
             host.contains("tiktok") || host.contains("byteoversea") -> "https://www.tiktok.com/"
+            host.contains("douyin") || host.contains("zjcdn") || host.contains("bytecdn") || host.contains("douyinpic") -> "https://www.douyin.com/"
+            host.endsWith("qpic.cn") || host.endsWith("weixin.qq.com") || host.endsWith("video.qq.com") -> "https://mp.weixin.qq.com/"
             host.contains("pinimg.com") || host.contains("pinterest") -> "https://www.pinterest.com/"
             host.contains("cdninstagram") || host.contains("fbcdn") || host.contains("instagram") -> "https://www.instagram.com/"
             host.contains("twimg.com") || host.contains("twitter") || host.contains("x.com") -> "https://twitter.com/"

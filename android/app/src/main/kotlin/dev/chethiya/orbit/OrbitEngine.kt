@@ -46,8 +46,14 @@ object OrbitEngine {
 
     private var initialized = false
 
+    /** The app context, for helpers (like the Douyin reader) that need one but are called from plain code. */
+    @Volatile
+    var appContext: Context? = null
+        private set
+
     @Synchronized
     fun init(context: Context) {
+        if (appContext == null) appContext = context.applicationContext
         if (initialized) return
         initialized = true
 
@@ -598,6 +604,21 @@ object OrbitEngine {
     fun resolveTikTok(rawUrl: String): CustomMediaInfo? {
         val clean = extractUrl(rawUrl) ?: rawUrl
         if (!clean.contains("tiktok.com", ignoreCase = true)) return null
+        return resolveViaTikwm(clean, "TikTok")
+    }
+
+    /** The public converter behind TikTok and Douyin downloads. It allows one request per second, so a "busy" answer is retried once. */
+    fun resolveViaTikwm(clean: String, site: String): CustomMediaInfo? {
+        for (attempt in 0..1) {
+            val (busy, info) = tikwmOnce(clean, site)
+            if (info != null || !busy) return info
+            try { Thread.sleep(1300) } catch (_: InterruptedException) { return null }
+        }
+        return null
+    }
+
+    /** Returns (busy, info): busy=true means the service refused because of its rate limit. */
+    private fun tikwmOnce(clean: String, site: String): Pair<Boolean, CustomMediaInfo?> {
         try {
             val apiUrl = "https://www.tikwm.com/api/?hd=1&url=" + java.net.URLEncoder.encode(clean, "UTF-8")
             val conn = (java.net.URL(apiUrl).openConnection() as java.net.HttpURLConnection).apply {
@@ -606,56 +627,34 @@ object OrbitEngine {
                 setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
                 setRequestProperty("Accept", "application/json")
             }
-            if (conn.responseCode == 200) {
-                val resText = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                conn.disconnect()
-                val root = JSONObject(resText)
-                if (root.optInt("code", -1) == 0) {
-                    val data = root.optJSONObject("data")
-                    if (data != null) {
-                        val title = data.optString("title").ifBlank { "TikTok Media" }.take(80)
-                        val uploader = data.optJSONObject("author")?.optString("nickname")?.ifBlank { "TikTok" } ?: "TikTok"
-                        val cover = data.optString("origin_cover").ifBlank { data.optString("cover") }
-                        val imagesArr = data.optJSONArray("images")
-                        if (imagesArr != null && imagesArr.length() > 0) {
-                            val imgs = mutableListOf<String>()
-                            for (i in 0 until imagesArr.length()) {
-                                val u = imagesArr.optString(i)
-                                if (u.isNotBlank()) imgs.add(u)
-                            }
-                            if (imgs.isNotEmpty()) {
-                                return CustomMediaInfo(
-                                    title = title,
-                                    site = "TikTok",
-                                    uploader = uploader,
-                                    duration = 0,
-                                    thumbnail = imgs.first(),
-                                    directVideoUrl = imgs.first(),
-                                    imageUrls = imgs,
-                                    mediaType = "image"
-                                )
-                            }
-                        }
-                        val playUrl = data.optString("hdplay").ifBlank { data.optString("play") }
-                        if (playUrl.isNotBlank()) {
-                            return CustomMediaInfo(
-                                title = title,
-                                site = "TikTok",
-                                uploader = uploader,
-                                duration = data.optInt("duration", 0),
-                                thumbnail = cover,
-                                directVideoUrl = playUrl,
-                                imageUrls = emptyList(),
-                                mediaType = "video"
-                            )
-                        }
-                    }
+            if (conn.responseCode != 200) { conn.disconnect(); return Pair(false, null) }
+            val resText = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            conn.disconnect()
+            val root = JSONObject(resText)
+            if (root.optInt("code", -1) != 0) {
+                return Pair(root.optString("msg").contains("limit", ignoreCase = true), null)
+            }
+            val data = root.optJSONObject("data") ?: return Pair(false, null)
+            val title = data.optString("title").ifBlank { "$site media" }.take(80)
+            val uploader = data.optJSONObject("author")?.optString("nickname")?.ifBlank { site } ?: site
+            val cover = data.optString("origin_cover").ifBlank { data.optString("cover") }
+            val imagesArr = data.optJSONArray("images")
+            if (imagesArr != null && imagesArr.length() > 0) {
+                val imgs = mutableListOf<String>()
+                for (i in 0 until imagesArr.length()) {
+                    val u = imagesArr.optString(i)
+                    if (u.isNotBlank()) imgs.add(u)
                 }
-            } else {
-                conn.disconnect()
+                if (imgs.isNotEmpty()) {
+                    return Pair(false, CustomMediaInfo(title, site, uploader, 0, imgs.first(), imgs.first(), imgs, "image"))
+                }
+            }
+            val playUrl = data.optString("hdplay").ifBlank { data.optString("play") }
+            if (playUrl.isNotBlank()) {
+                return Pair(false, CustomMediaInfo(title, site, uploader, data.optInt("duration", 0), cover, playUrl, emptyList(), "video"))
             }
         } catch (_: Exception) {}
-        return null
+        return Pair(false, null)
     }
 
     /* Site sign-in: cookies from the user's own login, kept in the app's private storage and used only by yt-dlp on this phone. */
@@ -665,7 +664,8 @@ object OrbitEngine {
         SignInSite("vimeo", "Vimeo", "https://vimeo.com/log_in", listOf("vimeo.com"), listOf("https://vimeo.com", "https://player.vimeo.com"), ".vimeo.com"),
         SignInSite("instagram", "Instagram", "https://www.instagram.com/accounts/login/", listOf("instagram.com"), listOf("https://www.instagram.com"), ".instagram.com"),
         SignInSite("facebook", "Facebook", "https://m.facebook.com/login/", listOf("facebook.com", "fb.watch"), listOf("https://www.facebook.com", "https://m.facebook.com"), ".facebook.com"),
-        SignInSite("x", "X", "https://x.com/i/flow/login", listOf("x.com", "twitter.com"), listOf("https://x.com"), ".x.com")
+        SignInSite("x", "X", "https://x.com/i/flow/login", listOf("x.com", "twitter.com"), listOf("https://x.com"), ".x.com"),
+        SignInSite("douyin", "Douyin", "https://www.douyin.com/", listOf("douyin.com", "iesdouyin.com"), listOf("https://www.douyin.com"), ".douyin.com")
     )
     fun cookieFile(context: Context, key: String) = File(File(context.filesDir, "accounts").apply { mkdirs() }, "$key.txt")
     fun signedIn(context: Context, key: String) = cookieFile(context, key).length() > 0
