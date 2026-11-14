@@ -47,10 +47,11 @@ object OrbitEngine {
     private var initialized = false
 
     /**
-     * Version of the "plays everywhere" check stored with each library entry. 2 = H.264 8-bit + plain stereo AAC
-     * (HE-AAC and surround no longer count), so entries checked under the old rules are checked again when shared.
+     * Version of the "plays everywhere" check stored with each library entry, so entries checked under older rules
+     * are checked again when shared. 2 = H.264 8-bit + plain stereo AAC (no HE-AAC or surround);
+     * 3 = also sound at 16–48 kHz and share copies at most 1080p on the short side.
      */
-    const val SHARE_RULES = 2
+    const val SHARE_RULES = 3
 
     /** The app context, for helpers (like the Douyin reader) that need one but are called from plain code. */
     @Volatile

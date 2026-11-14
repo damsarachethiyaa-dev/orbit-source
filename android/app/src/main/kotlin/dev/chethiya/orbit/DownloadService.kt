@@ -995,7 +995,9 @@ class DownloadService : Service() {
                 job.percent = index.toDouble() / total * 100.0
                 updateForegroundNotification()
 
-                val target = withRetry(job) { downloadOneImage(imgUrl, dir, prefix, job.id, index, total) { isActive(job) } }
+                val downloaded = withRetry(job) { downloadOneImage(imgUrl, dir, prefix, job.id, index, total) { isActive(job) } }
+                // WebP / AVIF / HEIC → JPEG, so the photo opens on every phone, PC and app.
+                val target = MediaTools.photoToJpeg(downloaded) ?: downloaded
                 val bytes = target.length()
                 val path = OrbitEngine.publishMedia(applicationContext, target)
                 if (saved.isEmpty()) firstName = target.name
@@ -1263,7 +1265,7 @@ class DownloadService : Service() {
         if (!isAudio) {
             probe = MediaTools.probe(this, file)
             val p = probe
-            if (p != null && job.shareReady && !p.videoReady && minOf(p.width, p.height) in 1..1080) {
+            if (p != null && job.shareReady && !p.videoReady && minOf(p.width, p.height) in 1..SharePolicy.SHARE_MAX_SHORT_SIDE) {
                 // VP9 / AV1 / HEVC (YouTube "best", TikTok HD): iPhones and many apps can't play it. Make the saved
                 // file H.264 with the phone's hardware encoder (up to 1080p, portrait too); 4K and above stay as they are and are converted
                 // only when shared.
@@ -1277,7 +1279,8 @@ class DownloadService : Service() {
                 if (!isActive(job)) { conv.delete(); throw CancellationException("cancelled") }
                 if (ok) {
                     file.delete()
-                    if (conv.renameTo(file)) probe = MediaTools.probe(this, file) ?: probe
+                    val mp4 = File(file.parentFile, "${file.nameWithoutExtension}.mp4")
+                    if (conv.renameTo(mp4)) { file = mp4; probe = MediaTools.probe(this, file) ?: probe }
                     else file = conv
                 } else {
                     conv.delete()
@@ -1294,7 +1297,8 @@ class DownloadService : Service() {
                 val fixed = File(file.parentFile, "${file.nameWithoutExtension}.aac.mp4")
                 if (MediaTools.audioToAac(this, file, fixed)) {
                     file.delete()
-                    if (fixed.renameTo(file)) probe = MediaTools.probe(this, file) ?: probe
+                    val mp4 = File(file.parentFile, "${file.nameWithoutExtension}.mp4")
+                    if (fixed.renameTo(mp4)) { file = mp4; probe = MediaTools.probe(this, file) ?: probe }
                     else file = fixed
                 } else {
                     fixed.delete()
@@ -1386,7 +1390,8 @@ class DownloadService : Service() {
             job.state = "processing"
             // Files Orbit already checked with the current rules (H.264 + plain stereo AAC) are sent as they are,
             // unless a smaller copy was asked for. Older entries are checked again: their sound may be HE-AAC.
-            val checked = item?.optBoolean("share_ready", false) == true && item.optInt("share_v", 1) >= OrbitEngine.SHARE_RULES
+            val checked = item?.optBoolean("share_ready", false) == true && item.optInt("share_v", 1) >= OrbitEngine.SHARE_RULES &&
+                item.optInt("height", 0) in 1..SharePolicy.SHARE_MAX_SHORT_SIDE // taller ones are checked for 4K
             if (checked && !(fit && limit != null && knownSize > limit)) {
                 sendOriginal()
                 return
@@ -1401,7 +1406,8 @@ class DownloadService : Service() {
                 sendOriginal()
                 return
             }
-            val action = SharePolicy.decide(pkg, probe.vcodec, probe.pixFmt, probe.acodec, input.length(), fit, probe.audioProfile, probe.channels)
+            val action = SharePolicy.decide(pkg, probe.vcodec, probe.pixFmt, probe.acodec, input.length(), fit, probe.audioProfile, probe.channels,
+                probe.sampleRate, minOf(probe.shownWidth, probe.shownHeight))
             val progress: (Double) -> Unit = { p -> job.percent = p; job.stage = "${job.stage.substringBefore(" ·")} · ${p.toInt()}%"; updateForegroundNotification() }
             val ok = when (action) {
                 SharePolicy.Action.ORIGINAL -> { sendOriginal(); return }
@@ -1413,12 +1419,14 @@ class DownloadService : Service() {
                 SharePolicy.Action.CONVERT_H264 -> {
                     job.stage = "Making a copy this app plays"
                     updateForegroundNotification(force = true)
-                    MediaTools.convert(this, input, output, probe, MediaTools.Preset.SHARE, progress, { !isActive(job) })
+                    MediaTools.convert(this, input, output, probe, MediaTools.Preset.SHARE, progress, { !isActive(job) },
+                        maxShortSide = SharePolicy.SHARE_MAX_SHORT_SIDE)
                 }
                 SharePolicy.Action.FIT_SIZE -> {
                     job.stage = "Making a smaller copy"
                     updateForegroundNotification(force = true)
-                    MediaTools.convert(this, input, output, probe, MediaTools.Preset.CHAT, progress, { !isActive(job) }, limit)
+                    MediaTools.convert(this, input, output, probe, MediaTools.Preset.CHAT, progress, { !isActive(job) }, limit,
+                        SharePolicy.SHARE_MAX_SHORT_SIDE)
                 }
             }
             if (!isActive(job)) throw CancellationException("cancelled")

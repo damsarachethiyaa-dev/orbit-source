@@ -106,4 +106,27 @@ class SharePolicyTest {
         assertEquals(720, SharePolicy.fitHeight(2160, 3_000_000))
         assertEquals("never upscales", 240, SharePolicy.fitHeight(240, 3_000_000))
     }
+
+    @Test fun oddSampleRatesAreFixed() {
+        assertEquals(Action.FIX_AUDIO, SharePolicy.decide(null, "h264", "yuv420p", "aac", 1_000, false, "lc", 2, 96_000))
+        assertEquals(Action.FIX_AUDIO, SharePolicy.decide(null, "h264", "yuv420p", "aac", 1_000, false, "lc", 2, 8_000))
+        assertEquals(Action.ORIGINAL, SharePolicy.decide(null, "h264", "yuv420p", "aac", 1_000, false, "lc", 2, 44_100))
+        assertEquals(Action.ORIGINAL, SharePolicy.decide(null, "h264", "yuv420p", "aac", 1_000, false, "lc", 2, 48_000))
+    }
+
+    @Test fun fourKIsSentAs1080p() {
+        assertEquals(Action.CONVERT_H264, SharePolicy.decide("com.whatsapp", "h264", "yuv420p", "aac", 1_000, false, "lc", 2, 48_000, 2160))
+        assertEquals(Action.ORIGINAL, SharePolicy.decide("com.whatsapp", "h264", "yuv420p", "aac", 1_000, false, "lc", 2, 48_000, 1080))
+    }
+
+    @Test fun shortSideSizing() {
+        assertEquals("1080p landscape needs nothing", 0, SharePolicy.heightForShortSide(1920, 1080, 1080))
+        assertEquals("portrait 1080x1920 keeps its size", 0, SharePolicy.heightForShortSide(1080, 1920, 1080))
+        assertEquals("4K landscape", 1080, SharePolicy.heightForShortSide(3840, 2160, 1080))
+        assertEquals("4K portrait keeps full width", 1920, SharePolicy.heightForShortSide(2160, 3840, 1080))
+        assertEquals("portrait chat copy is 720 wide, not 405", 1280, SharePolicy.heightForShortSide(1080, 1920, 720))
+        assertEquals("always even", 0, SharePolicy.heightForShortSide(1001, 1001, 1080))
+        assertEquals(0, SharePolicy.heightForShortSide(1080, 1920, 0))
+        assertEquals(0, SharePolicy.heightForShortSide(1083, 1925, 1081) and 1)
+    }
 }

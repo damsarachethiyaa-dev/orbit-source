@@ -43,10 +43,17 @@ object MediaTools {
         val fps: Double = 0.0,
         /** "lc", "he-aac", "he-aacv2"… (lower case), empty when FFmpeg doesn't say. */
         val audioProfile: String = "",
-        val channels: Int = 0
+        val channels: Int = 0,
+        val sampleRate: Int = 0,
+        /** Rotation stored in the file (players turn the picture by it): 0, 90, 180 or 270. */
+        val rotation: Int = 0
     ) {
         val videoReady: Boolean get() = SharePolicy.videoPlaysEverywhere(vcodec, pixFmt)
-        val audioReady: Boolean get() = SharePolicy.audioPlaysEverywhere(acodec, audioProfile, channels)
+        val audioReady: Boolean get() = SharePolicy.audioPlaysEverywhere(acodec, audioProfile, channels, sampleRate)
+
+        /** Size as it appears on screen, after rotation. */
+        val shownWidth: Int get() = if (rotation == 90 || rotation == 270) height else width
+        val shownHeight: Int get() = if (rotation == 90 || rotation == 270) width else height
 
         /** H.264 8-bit 4:2:0 video with plain stereo AAC (or no) sound: plays everywhere, iPhones included. */
         val shareReady: Boolean
@@ -64,7 +71,8 @@ object MediaTools {
             }
     }
 
-    enum class Preset(val crf: Int, val maxHeight: Int, val audioKbps: Int) {
+    /** [maxShortSide] caps the short side, so portrait videos keep their full width. 0 = keep the size. */
+    enum class Preset(val crf: Int, val maxShortSide: Int, val audioKbps: Int) {
         /** Same resolution, visually transparent quality. */
         SHARE(18, 0, 192),
 
@@ -132,6 +140,57 @@ object MediaTools {
         } catch (e: Exception) { android.util.Log.w("OrbitAudio", e); false }
     }
 
+    /** Photo formats that older phones, Windows and many apps can't open. */
+    val PHOTO_TO_JPEG = setOf("webp", "avif", "heic", "heif", "bmp")
+
+    /** An animated WebP (VP8X header with the animation flag): converting it would freeze it, so it is kept. */
+    internal fun isAnimatedWebp(head: ByteArray): Boolean =
+        head.size >= 21 && String(head, 0, 4, Charsets.US_ASCII) == "RIFF" && String(head, 8, 4, Charsets.US_ASCII) == "WEBP" &&
+            String(head, 12, 4, Charsets.US_ASCII) == "VP8X" && (head[20].toInt() and 0x02) != 0
+
+    /**
+     * Re-saves a WebP / AVIF / HEIC / BMP photo as a high-quality JPEG next to it (transparent areas become white), so
+     * it opens on every phone, PC and app. Returns the JPEG and deletes the original, or null to keep the original
+     * (already universal, animated, or this phone can't read it).
+     */
+    fun photoToJpeg(input: File): File? {
+        val ext = input.extension.lowercase(Locale.ROOT)
+        if (ext !in PHOTO_TO_JPEG) return null
+        return try {
+            val head = input.inputStream().use { s -> ByteArray(32).also { s.read(it) } }
+            if (isAnimatedWebp(head)) return null
+            val decoded: android.graphics.Bitmap = if (android.os.Build.VERSION.SDK_INT >= 28) {
+                android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(input)) { d, info, _ ->
+                    d.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                    val px = info.size.width.toLong() * info.size.height
+                    if (px > 40_000_000L) { // keep memory sane on huge images
+                        val s = Math.sqrt(40_000_000.0 / px)
+                        d.setTargetSize((info.size.width * s).toInt(), (info.size.height * s).toInt())
+                    }
+                }
+            } else {
+                android.graphics.BitmapFactory.decodeFile(input.absolutePath) ?: return null
+            }
+            val bmp = if (decoded.hasAlpha()) {
+                android.graphics.Bitmap.createBitmap(decoded.width, decoded.height, android.graphics.Bitmap.Config.ARGB_8888).also {
+                    val c = android.graphics.Canvas(it)
+                    c.drawColor(android.graphics.Color.WHITE)
+                    c.drawBitmap(decoded, 0f, 0f, null)
+                    decoded.recycle()
+                }
+            } else decoded
+            val out = File(input.parentFile, "${input.nameWithoutExtension}.jpg")
+            val ok = out.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, it) }
+            bmp.recycle()
+            if (!ok || out.length() == 0L) { out.delete(); return null }
+            input.delete()
+            out
+        } catch (t: Throwable) {
+            Log.w("OrbitPhoto", "Keeping ${input.name} as it is", t)
+            null
+        }
+    }
+
     fun ffmpegVersion(context: Context): String {
         return try {
             val proc = prepare(context, listOf("-hide_banner", "-version"))?.start() ?: return ""
@@ -161,6 +220,9 @@ object MediaTools {
         // "aac (HE-AACv2) (mp4a / 0x6134706D), 44100 Hz, stereo" → profile he-aacv2, 2 channels
         val aProfile = audio?.groupValues?.get(2)?.takeIf { !it.contains('/') }?.trim()?.lowercase(Locale.ROOT).orEmpty()
         val aRest = audio?.groupValues?.get(3).orEmpty()
+        val sampleRate = Regex("""(\d{4,6}) Hz""").find(aRest)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val rotation = Regex("""rotation of (-?\d+(?:\.\d+)?) degrees""").find(text)?.groupValues?.get(1)?.toDoubleOrNull()
+            ?.let { ((Math.round(it).toInt() % 360) + 360) % 360 } ?: 0
         val channels = when {
             audio == null -> 0
             Regex(""",\s*mono\b""").containsMatchIn(aRest) -> 1
@@ -183,7 +245,9 @@ object MediaTools {
             durationSec = seconds,
             fps = fps,
             audioProfile = aProfile,
-            channels = channels
+            channels = channels,
+            sampleRate = sampleRate,
+            rotation = rotation
         )
     }
 
@@ -200,16 +264,26 @@ object MediaTools {
         preset: Preset,
         onProgress: (Double) -> Unit,
         isCancelled: () -> Boolean,
-        targetBytes: Long? = null
+        targetBytes: Long? = null,
+        /** Extra cap on the short side (e.g. [SharePolicy.SHARE_MAX_SHORT_SIDE] for a copy to send). 0 = none. */
+        maxShortSide: Int = 0
     ): Boolean {
-        // A size target sets the bitrate (and a lower height when the bitrate is low); otherwise the preset decides.
-        val bitrate = SharePolicy.videoBitrate(source.width, source.height, source.fps, source.durationSec, targetBytes)
-        val maxHeight = when {
-            targetBytes != null -> SharePolicy.fitHeight(source.height, bitrate)
-            preset.maxHeight > 0 -> preset.maxHeight
-            else -> 0
-        }
-        val needsScale = maxHeight > 0 && source.height > maxHeight
+        // A size target sets the bitrate (and a smaller size when the bitrate is low); otherwise the preset decides.
+        val shortSide = minOf(source.shownWidth, source.shownHeight)
+        val bitrateFull = SharePolicy.videoBitrate(source.width, source.height, source.fps, source.durationSec, targetBytes)
+        val caps = listOfNotNull(
+            if (targetBytes != null) SharePolicy.fitHeight(shortSide, bitrateFull) else null,
+            preset.maxShortSide.takeIf { it > 0 },
+            maxShortSide.takeIf { it > 0 }
+        )
+        val cap = caps.minOrNull() ?: 0
+        val maxHeight = SharePolicy.heightForShortSide(source.shownWidth, source.shownHeight, cap)
+        val needsScale = maxHeight > 0
+        // The bitrate for a share copy follows the size it ends up at.
+        val bitrate = if (needsScale && targetBytes == null && shortSide > 0) {
+            val scale = cap.toDouble() / shortSide
+            SharePolicy.videoBitrate((source.width * scale).toInt(), (source.height * scale).toInt(), source.fps, source.durationSec, null)
+        } else bitrateFull
         val copyVideo = !needsScale && targetBytes == null && source.videoReady && preset == Preset.SHARE
         val copyAudio = source.acodec == "aac" && source.audioReady && preset == Preset.SHARE && targetBytes == null
 

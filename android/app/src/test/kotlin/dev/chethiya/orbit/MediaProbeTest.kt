@@ -89,4 +89,22 @@ class MediaProbeTest {
     @Test fun notAMediaFile() {
         assertNull(MediaTools.parseProbe("clip.mp4: Invalid data found when processing input"))
     }
+
+    @Test fun readsSampleRateAndRotation() {
+        val text = ffmpegOutput("h264 (High), yuv420p, 1280x720, 30 fps", "aac (LC), 96000 Hz, stereo, fltp") +
+            "      Side data:\n        displaymatrix: rotation of -90.00 degrees\n"
+        val p = MediaTools.parseProbe(text)!!
+        assertEquals(96000, p.sampleRate)
+        assertFalse("96 kHz sound doesn't play everywhere", p.audioReady)
+        assertEquals(270, p.rotation)
+        assertEquals(720, p.shownWidth)
+        assertEquals(1280, p.shownHeight)
+    }
+
+    @Test fun animatedWebpIsKept() {
+        fun webp(flags: Int) = "RIFF0000WEBPVP8X".toByteArray(Charsets.ISO_8859_1) + byteArrayOf(10, 0, 0, 0, flags.toByte()) + ByteArray(11)
+        assertTrue(MediaTools.isAnimatedWebp(webp(0x02)))
+        assertFalse(MediaTools.isAnimatedWebp(webp(0x10)))
+        assertFalse(MediaTools.isAnimatedWebp("RIFF0000WEBPVP8 ".toByteArray(Charsets.ISO_8859_1) + ByteArray(17)))
+    }
 }

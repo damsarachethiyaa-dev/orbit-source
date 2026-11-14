@@ -56,8 +56,24 @@ object SharePolicy {
      * Plain AAC (LC), mono or stereo. HE-AAC (TikTok's HD files use HE-AACv2) and Opus play on the phone that saved
      * them, but iPhones and chat apps often play them silent; surround sound is also dropped by some.
      */
-    fun audioPlaysEverywhere(acodec: String, audioProfile: String, channels: Int): Boolean =
-        acodec.isEmpty() || (acodec == "aac" && (audioProfile.isEmpty() || audioProfile == "lc") && channels in 0..2)
+    fun audioPlaysEverywhere(acodec: String, audioProfile: String, channels: Int, sampleRate: Int = 0): Boolean =
+        acodec.isEmpty() || (acodec == "aac" && (audioProfile.isEmpty() || audioProfile == "lc") && channels in 0..2 &&
+            (sampleRate == 0 || sampleRate in 16_000..48_000))
+
+    /** Largest short side for a copy that every phone plays smoothly (4K stalls or won't open on older phones). */
+    const val SHARE_MAX_SHORT_SIDE = 1080
+
+    /**
+     * Output height (as shown, after rotation) that brings the short side down to [maxShortSide], keeping the shape;
+     * 0 = no scaling needed. Using the short side means a portrait 1080x1920 video stays 1080x1920, not 608x1080.
+     */
+    fun heightForShortSide(shownWidth: Int, shownHeight: Int, maxShortSide: Int): Int {
+        if (maxShortSide <= 0 || shownWidth <= 0 || shownHeight <= 0) return 0
+        val short = minOf(shownWidth, shownHeight)
+        if (short <= maxShortSide) return 0
+        val h = if (shownHeight <= shownWidth) maxShortSide else Math.round(shownHeight.toDouble() * maxShortSide / shownWidth).toInt()
+        return h + (h and 1) // even, as encoders need
+    }
 
     /**
      * What to do before sending a video to [pkg] (null = the system share sheet). The person receiving it may be on
@@ -66,12 +82,14 @@ object SharePolicy {
      */
     fun decide(
         pkg: String?, vcodec: String, pixFmt: String, acodec: String, sizeBytes: Long, fit: Boolean,
-        audioProfile: String = "", channels: Int = 2
+        audioProfile: String = "", channels: Int = 2, sampleRate: Int = 0, shortSide: Int = 0
     ): Action {
         val limit = limitBytes(pkg)
         if (fit && limit != null && sizeBytes > limit) return Action.FIT_SIZE
         if (vcodec.isNotEmpty() && !videoPlaysEverywhere(vcodec, pixFmt)) return Action.CONVERT_H264
-        if (!audioPlaysEverywhere(acodec, audioProfile, channels)) return Action.FIX_AUDIO
+        // 4K and above stalls or won't open on older phones, and chat apps shrink it anyway: send a 1080p copy.
+        if (vcodec.isNotEmpty() && shortSide > SHARE_MAX_SHORT_SIDE) return Action.CONVERT_H264
+        if (!audioPlaysEverywhere(acodec, audioProfile, channels, sampleRate)) return Action.FIX_AUDIO
         return Action.ORIGINAL
     }
 
@@ -90,7 +108,7 @@ object SharePolicy {
         return (pixels * rate * 0.14).toInt().coerceIn(1_500_000, 50_000_000)
     }
 
-    /** Height for a fitted copy: low bitrates look better at a smaller size. */
+    /** Short side for a fitted copy: low bitrates look better at a smaller size. */
     fun fitHeight(sourceHeight: Int, bitrate: Int): Int {
         val cap = when {
             bitrate < 700_000 -> 360
