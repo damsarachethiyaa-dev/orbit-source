@@ -35,13 +35,30 @@ class SharePolicyTest {
 
     @Test fun opusSoundIsFixedBeforeSendingToChatApps() {
         assertEquals(Action.FIX_AUDIO, SharePolicy.decide("com.whatsapp", "h264", "yuv420p", "opus", 10_000_000, false))
-        assertEquals(Action.FIX_AUDIO, SharePolicy.decide(null, "vp9", "yuv420p", "vorbis", 10_000_000, false))
+        assertEquals("the H.264 copy also fixes the sound", Action.CONVERT_H264, SharePolicy.decide(null, "vp9", "yuv420p", "vorbis", 10_000_000, false))
     }
 
-    @Test fun aacVideosAreSentUntouched() {
+    @Test fun h264WithPlainAacIsSentUntouched() {
         assertEquals(Action.ORIGINAL, SharePolicy.decide("com.whatsapp", "h264", "yuv420p", "aac", 10_000_000, false))
-        assertEquals(Action.ORIGINAL, SharePolicy.decide("org.telegram.messenger", "av1", "yuv420p", "aac", 10_000_000, false))
+        assertEquals(Action.ORIGINAL, SharePolicy.decide(null, "h264", "yuv420p", "aac", 10_000_000, false, "lc", 2))
         assertEquals("a silent video has nothing to fix", Action.ORIGINAL, SharePolicy.decide(null, "h264", "yuv420p", "", 1_000, false))
+    }
+
+    @Test fun iPhoneUnfriendlyVideoIsConvertedForEveryApp() {
+        // The person receiving it may be on an iPhone, which can't play VP9/AV1 and won't play every HEVC file.
+        for (pkg in listOf(null, "com.whatsapp", "org.telegram.messenger", "com.tencent.mm")) {
+            assertEquals(Action.CONVERT_H264, SharePolicy.decide(pkg, "av1", "yuv420p", "aac", 10_000_000, false))
+            assertEquals(Action.CONVERT_H264, SharePolicy.decide(pkg, "vp9", "yuv420p", "aac", 10_000_000, false))
+            assertEquals(Action.CONVERT_H264, SharePolicy.decide(pkg, "hevc", "yuv420p", "aac", 10_000_000, false))
+        }
+    }
+
+    @Test fun heAacAndSurroundSoundAreFixed() {
+        // TikTok's HD files: plays on the Android phone, silent for many iPhone viewers.
+        assertEquals(Action.FIX_AUDIO, SharePolicy.decide("com.whatsapp", "h264", "yuv420p", "aac", 10_000_000, false, "he-aacv2", 2))
+        assertEquals(Action.FIX_AUDIO, SharePolicy.decide(null, "h264", "yuv420p", "aac", 10_000_000, false, "he-aac", 2))
+        assertEquals(Action.FIX_AUDIO, SharePolicy.decide(null, "h264", "yuv420p", "aac", 10_000_000, false, "lc", 6))
+        assertEquals(Action.ORIGINAL, SharePolicy.decide(null, "h264", "yuv420p", "aac", 10_000_000, false, "lc", 1))
     }
 
     @Test fun feedAppsGetAnH264CopyOfOtherCodecs() {

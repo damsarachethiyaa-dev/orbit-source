@@ -1262,8 +1262,32 @@ class DownloadService : Service() {
 
         if (!isAudio) {
             probe = MediaTools.probe(this, file)
-            if (probe != null && probe.acodec.isNotEmpty() && probe.acodec != "aac") {
-                // Re-encode only the sound to AAC, copying the video as is, so the file keeps its sound in every app.
+            val p = probe
+            if (p != null && job.shareReady && !p.videoReady && minOf(p.width, p.height) in 1..1080) {
+                // VP9 / AV1 / HEVC (YouTube "best", TikTok HD): iPhones and many apps can't play it. Make the saved
+                // file H.264 with the phone's hardware encoder (up to 1080p, portrait too); 4K and above stay as they are and are converted
+                // only when shared.
+                job.state = "processing"
+                job.stage = "Making it play on every phone…"
+                updateForegroundNotification(force = true)
+                val conv = File(file.parentFile, "${file.nameWithoutExtension}.conv.mp4")
+                val ok = MediaTools.convert(this, file, conv, p, MediaTools.Preset.SHARE,
+                    onProgress = { pct -> job.stage = "Making it play on every phone · ${pct.toInt()}%"; updateForegroundNotification() },
+                    isCancelled = { !isActive(job) })
+                if (!isActive(job)) { conv.delete(); throw CancellationException("cancelled") }
+                if (ok) {
+                    file.delete()
+                    if (conv.renameTo(file)) probe = MediaTools.probe(this, file) ?: probe
+                    else file = conv
+                } else {
+                    conv.delete()
+                    Log.w(TAG, "Could not convert ${p.codecLabel} download; it will be converted when shared")
+                }
+            }
+            val q = probe
+            if (q != null && !q.audioReady) {
+                // Opus, Vorbis, HE-AAC or surround sound: re-encode only the sound to plain stereo AAC, copying the
+                // picture as is, so the file keeps its sound for iPhone users and in every chat app.
                 job.state = "processing"
                 job.stage = "Fixing sound for sharing…"
                 updateForegroundNotification(force = true)
@@ -1360,9 +1384,10 @@ class DownloadService : Service() {
 
         try {
             job.state = "processing"
-            // Orbit's own H.264 + AAC downloads need no checking at all, unless a smaller copy was asked for.
-            val needsH264App = SharePolicy.decide(pkg, "", "", "", 0, false) == SharePolicy.Action.CONVERT_H264
-            if (item?.optBoolean("share_ready", false) == true && !(fit && limit != null && knownSize > limit)) {
+            // Files Orbit already checked with the current rules (H.264 + plain stereo AAC) are sent as they are,
+            // unless a smaller copy was asked for. Older entries are checked again: their sound may be HE-AAC.
+            val checked = item?.optBoolean("share_ready", false) == true && item.optInt("share_v", 1) >= OrbitEngine.SHARE_RULES
+            if (checked && !(fit && limit != null && knownSize > limit)) {
                 sendOriginal()
                 return
             }
@@ -1373,11 +1398,10 @@ class DownloadService : Service() {
             if (!isActive(job)) throw CancellationException("cancelled")
             val probe = MediaTools.probe(this, input)
             if (probe == null) {
-                if (needsH264App) throw IOException("Orbit couldn't read this video's format.")
                 sendOriginal()
                 return
             }
-            val action = SharePolicy.decide(pkg, probe.vcodec, probe.pixFmt, probe.acodec, input.length(), fit)
+            val action = SharePolicy.decide(pkg, probe.vcodec, probe.pixFmt, probe.acodec, input.length(), fit, probe.audioProfile, probe.channels)
             val progress: (Double) -> Unit = { p -> job.percent = p; job.stage = "${job.stage.substringBefore(" ·")} · ${p.toInt()}%"; updateForegroundNotification() }
             val ok = when (action) {
                 SharePolicy.Action.ORIGINAL -> { sendOriginal(); return }
@@ -1422,7 +1446,7 @@ class DownloadService : Service() {
         val candidates = (0 until history.length()).mapNotNull { history.optJSONObject(it) }.filter {
             val q = it.optString("quality")
             q != "image" && q != "photo" && q != "audio" && !it.optBoolean("vault") &&
-                !it.optBoolean("share_ready", false) && it.optString("file").isNotBlank()
+                (!it.optBoolean("share_ready", false) || it.optInt("share_v", 1) < OrbitEngine.SHARE_RULES) && it.optString("file").isNotBlank()
         }
         job.state = "processing"
         var fixed = 0
@@ -1441,14 +1465,17 @@ class DownloadService : Service() {
                 val uri = OrbitEngine.mediaUri(this, path)
                 (contentResolver.openInputStream(uri) ?: continue).use { src -> input.outputStream().use { src.copyTo(it) } }
                 val probe = MediaTools.probe(this, input) ?: continue
-                if (probe.acodec.isEmpty() || probe.acodec == "aac") continue
+                if (probe.audioReady) {
+                    OrbitEngine.updateHistoryItem(this, id) { it.put("share_ready", probe.shareReady); it.put("share_v", OrbitEngine.SHARE_RULES) }
+                    continue
+                }
                 if (!MediaTools.audioToAac(this, input, output)) { skipped++; continue }
                 // Write the fixed file over the original, then record what it now contains.
                 (contentResolver.openOutputStream(uri, "wt") ?: throw IOException("Could not write the file.")).use { out -> output.inputStream().use { it.copyTo(out) } }
                 val outProbe = MediaTools.probe(this, output)
                 OrbitEngine.updateHistoryItem(this, id) {
                     it.put("size", output.length())
-                    outProbe?.let { p -> it.put("codec", p.codecLabel); it.put("share_ready", p.shareReady) }
+                    outProbe?.let { p -> it.put("codec", p.codecLabel); it.put("share_ready", p.shareReady); it.put("share_v", OrbitEngine.SHARE_RULES) }
                 }
                 fixed++
             } catch (e: CancellationException) {

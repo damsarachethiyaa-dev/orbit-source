@@ -44,23 +44,34 @@ object SharePolicy {
         "com.facebook.orca" to 25
     )
 
-    /** Feed and story apps re-check the video itself and reject or garble anything but H.264 + AAC. */
-    private val needsH264 = setOf("com.instagram.android", "com.facebook.katana", "com.zhiliaoapp.musically", "com.facebook.orca")
-
     fun limitBytes(pkg: String?): Long? = pkg?.let { limitsMb[it] }?.let { it * 1_000_000L }
 
     enum class Action { ORIGINAL, FIX_AUDIO, CONVERT_H264, FIT_SIZE }
 
+    /** H.264, 8-bit 4:2:0: the one picture format every iPhone, Android, PC and chat app plays. */
+    fun videoPlaysEverywhere(vcodec: String, pixFmt: String): Boolean =
+        vcodec == "h264" && (pixFmt.isEmpty() || pixFmt == "yuv420p" || pixFmt == "yuvj420p")
+
     /**
-     * What to do before sending a video to [pkg] (null = the system share sheet).
+     * Plain AAC (LC), mono or stereo. HE-AAC (TikTok's HD files use HE-AACv2) and Opus play on the phone that saved
+     * them, but iPhones and chat apps often play them silent; surround sound is also dropped by some.
+     */
+    fun audioPlaysEverywhere(acodec: String, audioProfile: String, channels: Int): Boolean =
+        acodec.isEmpty() || (acodec == "aac" && (audioProfile.isEmpty() || audioProfile == "lc") && channels in 0..2)
+
+    /**
+     * What to do before sending a video to [pkg] (null = the system share sheet). The person receiving it may be on
+     * an iPhone, so anything that isn't H.264 + plain AAC is converted for every app, not only the strict ones.
      * [fit] is true when the user chose "Send smaller copy".
      */
-    fun decide(pkg: String?, vcodec: String, pixFmt: String, acodec: String, sizeBytes: Long, fit: Boolean): Action {
+    fun decide(
+        pkg: String?, vcodec: String, pixFmt: String, acodec: String, sizeBytes: Long, fit: Boolean,
+        audioProfile: String = "", channels: Int = 2
+    ): Action {
         val limit = limitBytes(pkg)
         if (fit && limit != null && sizeBytes > limit) return Action.FIT_SIZE
-        val playsEverywhere = vcodec == "h264" && (pixFmt.isEmpty() || pixFmt == "yuv420p")
-        if (pkg in needsH264 && !playsEverywhere) return Action.CONVERT_H264
-        if (acodec.isNotEmpty() && acodec != "aac") return Action.FIX_AUDIO
+        if (vcodec.isNotEmpty() && !videoPlaysEverywhere(vcodec, pixFmt)) return Action.CONVERT_H264
+        if (!audioPlaysEverywhere(acodec, audioProfile, channels)) return Action.FIX_AUDIO
         return Action.ORIGINAL
     }
 

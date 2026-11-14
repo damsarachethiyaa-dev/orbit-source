@@ -92,7 +92,7 @@ object SharedImport {
         val isImage = (mime ?: "").startsWith("image/") || name.substringAfterLast('.').lowercase() in setOf("jpg", "jpeg", "png", "webp", "gif", "heic")
         OrbitEngine.addHistoryItem(
             context, id = "import_${now}_$index", title = name.substringBeforeLast('.'), site = source, thumb = "",
-            quality = if (isImage) "Photo" else "Original", file = stored, size = size, shareReady = true
+            quality = if (isImage) "Photo" else "Original", file = stored, size = size, shareReady = isImage
         )
         return true
     }

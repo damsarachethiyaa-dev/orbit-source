@@ -40,11 +40,17 @@ object MediaTools {
         val width: Int,
         val height: Int,
         val durationSec: Double,
-        val fps: Double = 0.0
+        val fps: Double = 0.0,
+        /** "lc", "he-aac", "he-aacv2"… (lower case), empty when FFmpeg doesn't say. */
+        val audioProfile: String = "",
+        val channels: Int = 0
     ) {
-        /** H.264 8-bit 4:2:0 video with AAC (or no) audio: plays everywhere. */
+        val videoReady: Boolean get() = SharePolicy.videoPlaysEverywhere(vcodec, pixFmt)
+        val audioReady: Boolean get() = SharePolicy.audioPlaysEverywhere(acodec, audioProfile, channels)
+
+        /** H.264 8-bit 4:2:0 video with plain stereo AAC (or no) sound: plays everywhere, iPhones included. */
         val shareReady: Boolean
-            get() = vcodec == "h264" && pixFmt == "yuv420p" && (acodec == "aac" || acodec.isEmpty())
+            get() = videoReady && audioReady
 
         val codecLabel: String
             get() = when (vcodec) {
@@ -108,11 +114,16 @@ object MediaTools {
         } catch (e: Exception) { android.util.Log.w("OrbitTrim", e); false }
     }
 
-    /** Copies every video stream untouched and re-encodes the audio to AAC. Takes seconds even for long videos. */
+    /**
+     * Copies the picture untouched and re-encodes the sound to plain stereo AAC (LC, 48 kHz), the one kind every
+     * iPhone and chat app plays. Takes seconds even for long videos. Only the main picture and sound tracks are kept,
+     * so no app picks a second, silent track.
+     */
     fun audioToAac(context: Context, input: File, output: File): Boolean {
         return try {
-            val args = listOf("-hide_banner", "-nostdin", "-y", "-i", input.absolutePath, "-map", "0:v", "-map", "0:a",
-                "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", output.absolutePath)
+            val args = listOf("-hide_banner", "-nostdin", "-y", "-i", input.absolutePath, "-map", "0:v:0", "-map", "0:a:0",
+                "-c:v", "copy", "-c:a", "aac", "-profile:a", "aac_low", "-ac", "2", "-ar", "48000", "-b:a", "192k",
+                "-movflags", "+faststart", output.absolutePath)
             val proc = prepare(context, args)?.start() ?: return false
             val log = proc.inputStream.bufferedReader().use { it.readText() }
             val ok = waitFor(proc, 600_000) && proc.exitValue() == 0 && output.length() > 0
@@ -146,7 +157,17 @@ object MediaTools {
     internal fun parseProbe(text: String): Probe? {
         val video = Regex("""Video:\s*([A-Za-z0-9_]+)[^\n]*?,\s*([a-z0-9]+)(?:\([^)]*\))?[^\n]*?\b(\d{2,5})x(\d{2,5})""")
             .find(text)
-        val audio = Regex("""Audio:\s*([A-Za-z0-9_]+)""").find(text)
+        val audio = Regex("""Audio:\s*([A-Za-z0-9_]+)(?:\s*\(([^)]*)\))?([^\n]*)""").find(text)
+        // "aac (HE-AACv2) (mp4a / 0x6134706D), 44100 Hz, stereo" → profile he-aacv2, 2 channels
+        val aProfile = audio?.groupValues?.get(2)?.takeIf { !it.contains('/') }?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val aRest = audio?.groupValues?.get(3).orEmpty()
+        val channels = when {
+            audio == null -> 0
+            Regex(""",\s*mono\b""").containsMatchIn(aRest) -> 1
+            Regex(""",\s*stereo\b""").containsMatchIn(aRest) -> 2
+            else -> Regex(""",\s*(\d)\.(\d)(?:\([^)]*\))?""").find(aRest)?.let { it.groupValues[1].toInt() + it.groupValues[2].toInt() }
+                ?: Regex(""",\s*(\d+) channels""").find(aRest)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        }
         val dur = Regex("""Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)""").find(text)
         if (video == null && audio == null) return null
         val seconds = dur?.let {
@@ -160,7 +181,9 @@ object MediaTools {
             width = video?.groupValues?.get(3)?.toIntOrNull() ?: 0,
             height = video?.groupValues?.get(4)?.toIntOrNull() ?: 0,
             durationSec = seconds,
-            fps = fps
+            fps = fps,
+            audioProfile = aProfile,
+            channels = channels
         )
     }
 
@@ -187,14 +210,23 @@ object MediaTools {
             else -> 0
         }
         val needsScale = maxHeight > 0 && source.height > maxHeight
-        val copyVideo = !needsScale && targetBytes == null && source.vcodec == "h264" && source.pixFmt == "yuv420p" &&
-            preset == Preset.SHARE
-        val copyAudio = source.acodec == "aac" && preset == Preset.SHARE && targetBytes == null
+        val copyVideo = !needsScale && targetBytes == null && source.videoReady && preset == Preset.SHARE
+        val copyAudio = source.acodec == "aac" && source.audioReady && preset == Preset.SHARE && targetBytes == null
 
         // Re-encoding the picture: the phone's hardware encoder first (many times faster than libx264, and cooler).
         if (!copyVideo) {
             val hwBitrate = if (preset == Preset.CHAT && targetBytes == null) minOf(bitrate, 2_500_000) else bitrate
-            if (convertHw(context, input, output, if (needsScale) maxHeight else 0, hwBitrate, onProgress, isCancelled)) return true
+            if (convertHw(context, input, output, if (needsScale) maxHeight else 0, hwBitrate, onProgress, isCancelled)) {
+                // The hardware path passes AAC sound through as it is, HE-AAC included, so fix the sound afterwards.
+                if (source.audioReady) return true
+                val fixed = File(output.parentFile, "${output.nameWithoutExtension}.snd.mp4")
+                val ok = audioToAac(context, output, fixed) && fixed.length() > 0
+                if (ok) { output.delete(); if (fixed.renameTo(output)) return true }
+                fixed.delete()
+                if (isCancelled()) return false
+                output.delete()
+                Log.w("OrbitConvert", "Could not fix the sound after hardware conversion, using the software encoder")
+            }
             if (isCancelled()) return false
             output.delete()
             Log.w("OrbitConvert", "Hardware conversion failed, using the software encoder")
@@ -212,7 +244,7 @@ object MediaTools {
         if (copyAudio) {
             args += listOf("-c:a", "copy")
         } else {
-            args += listOf("-c:a", "aac", "-b:a", "${preset.audioKbps}k", "-ac", "2")
+            args += listOf("-c:a", "aac", "-profile:a", "aac_low", "-b:a", "${preset.audioKbps}k", "-ac", "2", "-ar", "48000")
         }
         args += listOf("-movflags", "+faststart", "-progress", "pipe:1", "-nostats", output.absolutePath)
 

@@ -64,6 +64,28 @@ class MediaProbeTest {
         assertTrue("no sound track means nothing can go silent", p.shareReady)
     }
 
+    @Test fun tikTokHdFileIsNotShareReady() {
+        val p = MediaTools.parseProbe(ffmpegOutput(
+            "hevc (Main) (hvc1 / 0x31637668), yuv420p(tv, bt709), 1080x1920, 1600 kb/s, 30 fps, 30 tbr",
+            "aac (HE-AACv2) (mp4a / 0x6134706D), 44100 Hz, stereo, fltp, 64 kb/s"))!!
+        assertEquals("he-aacv2", p.audioProfile)
+        assertEquals(2, p.channels)
+        assertFalse(p.videoReady)
+        assertFalse(p.audioReady)
+        assertFalse(p.shareReady)
+    }
+
+    @Test fun readsAudioProfileAndChannels() {
+        val lc = MediaTools.parseProbe(ffmpegOutput("h264 (High), yuv420p, 1280x720, 30 fps", "aac (LC) (mp4a / 0x6134706D), 48000 Hz, stereo, fltp, 128 kb/s"))!!
+        assertEquals("lc", lc.audioProfile); assertEquals(2, lc.channels); assertTrue(lc.shareReady)
+        val surround = MediaTools.parseProbe(ffmpegOutput("h264 (High), yuv420p, 1920x1080, 24 fps", "aac (LC) (mp4a / 0x6134706D), 48000 Hz, 5.1, fltp, 384 kb/s"))!!
+        assertEquals(6, surround.channels); assertFalse(surround.audioReady)
+        val mono = MediaTools.parseProbe(ffmpegOutput("h264 (High), yuv420p, 640x360, 30 fps", "aac (LC), 44100 Hz, mono, fltp"))!!
+        assertEquals(1, mono.channels); assertTrue(mono.audioReady)
+        val unknown = MediaTools.parseProbe(ffmpegOutput("h264 (High), yuv420p, 640x360, 30 fps", "aac (mp4a / 0x6134706D), 44100 Hz, stereo, fltp"))!!
+        assertEquals("", unknown.audioProfile); assertTrue(unknown.audioReady)
+    }
+
     @Test fun notAMediaFile() {
         assertNull(MediaTools.parseProbe("clip.mp4: Invalid data found when processing input"))
     }
