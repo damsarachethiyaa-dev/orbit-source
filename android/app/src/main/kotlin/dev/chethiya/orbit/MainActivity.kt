@@ -1034,8 +1034,8 @@ class MainActivity : AppCompatActivity() {
         OrbitEngine.resolveXiaohongshu(url)?.let { return customInfoToJson(it) }
         ChinaSites.resolveDouyin(url)?.let { return customInfoToJson(it) }
         ChinaSites.resolveWeChat(url)?.let { return customInfoToJson(it) }
-        if (ChinaSites.isWeChatChannels(OrbitEngine.extractUrl(url) ?: url)) throw IllegalArgumentException("WeChat Channels link")
-        if (ChinaSites.isWeChatArticle(OrbitEngine.extractUrl(url) ?: url)) throw IllegalArgumentException("WeChat article without video")
+        if (ChinaSites.isWeChatChannels(OrbitEngine.extractUrl(url) ?: url)) throw IllegalArgumentException(cleanErrorMessage("WeChat Channels link"))
+        if (ChinaSites.isWeChatArticle(OrbitEngine.extractUrl(url) ?: url)) throw IllegalArgumentException(cleanErrorMessage("WeChat article without video"))
         // Facebook photo and post links: full-size photos from the photo viewer (video posts fall through to yt-dlp).
         (OrbitEngine.extractUrl(url) ?: url).takeIf { FacebookWeb.isPhotoOrPostUrl(it) }?.let { fb ->
             try { FacebookWeb.resolve(applicationContext, fb) } catch (_: Throwable) { null }?.let { return customInfoToJson(it) }

@@ -14,7 +14,8 @@ object ErrorText {
         fun has(vararg s: String) = s.any { r.contains(it) }
 
         // Chinese sites
-        if (has("wechat channels")) return "WeChat Channels videos can't be read from a link. Orbit saves videos inside WeChat articles (mp.weixin.qq.com links)."
+        if (has("wechat channels")) return "WeChat only plays Channels (视频号) videos inside WeChat, so they can't be downloaded from a link. " +
+            "If WeChat lets you save the video, save it and share the file to \"Save to Orbit\". Article links (mp.weixin.qq.com) work."
         if (has("wechat article without video")) return "No video or photos found in this WeChat article."
         if (has("douyin") && has("fresh cookies", "cookies", "403", "login", "log in")) return "Douyin needs one visit first. Go to Settings, then Site accounts, open Douyin and wait for the page to load, then try again."
 

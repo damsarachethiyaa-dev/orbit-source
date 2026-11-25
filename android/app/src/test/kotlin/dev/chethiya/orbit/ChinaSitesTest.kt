@@ -82,7 +82,11 @@ class ChinaSitesTest {
     }
 
     @Test fun friendlyChineseSiteErrors() {
-        assertTrue(ErrorText.friendly("WeChat Channels link").contains("mp.weixin.qq.com"))
+        assertTrue(ErrorText.friendly("WeChat Channels link").contains("only plays Channels"))
+        assertTrue(ErrorText.friendly("WeChat Channels link").contains("Save to Orbit"))
+        assertTrue("the share link from WeChat Channels", ChinaSites.isWeChatChannels("https://weixin.qq.com/sph/A0WCNCvOm3"))
+        assertTrue(ChinaSites.isWeChatChannels("https://channels.weixin.qq.com/finder-preview/pages/sph?id=A0WCNCvOm3"))
+        assertFalse(ChinaSites.isWeChatChannels("https://mp.weixin.qq.com/s/O4Tjux7cwFNk0t4tJyTLhw"))
         assertTrue(ErrorText.friendly("WeChat article without video").startsWith("No video or photos found"))
         assertTrue(ErrorText.friendly("ERROR: [Douyin] 1: Fresh cookies (not necessarily logged in) are needed").contains("Site accounts"))
     }

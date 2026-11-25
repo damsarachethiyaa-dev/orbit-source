@@ -834,6 +834,8 @@ class DownloadService : Service() {
 
         // Case 2: quick share ("Share to Orbit") where nothing about the link is known yet
         val isQuickShare = job.title.isBlank() || job.title == "Downloading…"
+        // WeChat only plays Channels videos inside WeChat: say so clearly instead of a generic failure.
+        if (ChinaSites.isWeChatChannels(OrbitEngine.extractUrl(url) ?: url)) throw IOException(ErrorText.friendly("WeChat Channels link"))
         if (isQuickShare) {
             val directImg = OrbitEngine.resolveDirectImage(url)
             val pin = if (directImg == null) OrbitEngine.resolvePinterest(url) else null
