@@ -839,11 +839,14 @@ class DownloadService : Service() {
             val pin = if (directImg == null) OrbitEngine.resolvePinterest(url) else null
             val xhs = if (directImg == null && pin == null) OrbitEngine.resolveXiaohongshu(url) else null
             val china = if (directImg == null && pin == null && xhs == null) (ChinaSites.resolveDouyin(url) ?: ChinaSites.resolveWeChat(url)) else null
-            val tt = if (directImg == null && pin == null && xhs == null && china == null) OrbitEngine.resolveTikTok(url) else null
+            val fbUrl = OrbitEngine.extractUrl(url) ?: url
+            val fb = if (directImg == null && pin == null && xhs == null && china == null && FacebookWeb.isPhotoOrPostUrl(fbUrl))
+                try { FacebookWeb.resolve(applicationContext, fbUrl) } catch (_: Throwable) { null } else null
+            val tt = if (directImg == null && pin == null && xhs == null && china == null && fb == null) OrbitEngine.resolveTikTok(url) else null
             val ig = if (directImg == null && pin == null && xhs == null && china == null && tt == null) OrbitEngine.resolveInstagram(url) else null
             val tw = if (directImg == null && pin == null && xhs == null && china == null && tt == null && ig == null) OrbitEngine.resolveTwitter(url) else null
 
-            val preResolved = listOfNotNull(directImg, pin, xhs, china, tt, ig, tw).firstOrNull()
+            val preResolved = listOfNotNull(directImg, pin, xhs, china, fb, tt, ig, tw).firstOrNull()
             if (preResolved != null && preResolved.mediaType == "image" && preResolved.imageUrls.isNotEmpty()) {
                 job.isImage = true
                 job.title = preResolved.title
@@ -1070,6 +1073,14 @@ class DownloadService : Service() {
             } catch (e: Exception) {
                 target.delete()
                 throw e
+            }
+            // Name the file by what it really is: Facebook serves JPEGs from addresses ending in .png, and a JPEG
+            // called .png is refused by some phones and apps.
+            val head = target.inputStream().use { s -> ByteArray(16).also { s.read(it) } }
+            val real = MediaTools.imageExtension(head)
+            if (real != null && real != ext) {
+                val renamed = File(dir, name.removeSuffix(".$ext") + ".$real")
+                if (target.renameTo(renamed)) return renamed
             }
             return target
         } finally {

@@ -11,8 +11,8 @@ android {
     applicationId = "dev.chethiya.orbit"
     minSdk = 24
     targetSdk = 34
-    versionCode = 131
-    versionName = "1.0.31"
+    versionCode = 132
+    versionName = "1.0.32"
     // Only for measuring on a device: -Porbit.devtools=true. Never set for a published build.
     // Optional shared AI server (see server/ai-proxy). Empty means users add their own Gemini key.
     buildConfigField("String", "AI_PROXY_URL", "\"" + (providers.environmentVariable("ORBIT_AI_PROXY").orNull ?: "") + "\"")

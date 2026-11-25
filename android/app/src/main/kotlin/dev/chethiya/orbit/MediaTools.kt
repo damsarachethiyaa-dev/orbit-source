@@ -140,6 +140,21 @@ object MediaTools {
         } catch (e: Exception) { android.util.Log.w("OrbitAudio", e); false }
     }
 
+    /** The real picture format from a file's first bytes, or null when it isn't one Orbit knows. */
+    fun imageExtension(head: ByteArray): String? {
+        fun at(i: Int, s: String) = head.size >= i + s.length && String(head, i, s.length, Charsets.ISO_8859_1) == s
+        return when {
+            head.size >= 3 && head[0] == 0xFF.toByte() && head[1] == 0xD8.toByte() && head[2] == 0xFF.toByte() -> "jpg"
+            at(0, "\u0089PNG") -> "png"
+            at(0, "GIF8") -> "gif"
+            at(0, "RIFF") && at(8, "WEBP") -> "webp"
+            at(4, "ftypavif") || at(4, "ftypavis") -> "avif"
+            at(4, "ftypheic") || at(4, "ftypheix") || at(4, "ftypmif1") || at(4, "ftypheif") -> "heic"
+            at(0, "BM") -> "bmp"
+            else -> null
+        }
+    }
+
     /** Photo formats that older phones, Windows and many apps can't open. */
     val PHOTO_TO_JPEG = setOf("webp", "avif", "heic", "heif", "bmp")
 

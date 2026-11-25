@@ -1082,6 +1082,11 @@ object OrbitEngine {
         resolveTwitter(clean)?.takeIf { it.mediaType == "image" }?.let { return it }
         resolvePinterest(clean)?.takeIf { it.mediaType == "image" }?.let { return it }
         resolveXiaohongshu(clean)?.takeIf { it.mediaType == "image" }?.let { return it }
+        // Facebook shows its photos only to a real browser now (its preview bot gets an empty page). Photo and post
+        // links were already tried by the callers, so only other Facebook links are opened here.
+        if (FacebookWeb.isFacebook(clean) && !FacebookWeb.isPhotoOrPostUrl(clean)) {
+            appContext?.let { ctx -> try { FacebookWeb.resolve(ctx, clean) } catch (_: Throwable) { null } }?.let { return it }
+        }
 
         try {
             var currentUrl = clean

@@ -1036,6 +1036,10 @@ class MainActivity : AppCompatActivity() {
         ChinaSites.resolveWeChat(url)?.let { return customInfoToJson(it) }
         if (ChinaSites.isWeChatChannels(OrbitEngine.extractUrl(url) ?: url)) throw IllegalArgumentException("WeChat Channels link")
         if (ChinaSites.isWeChatArticle(OrbitEngine.extractUrl(url) ?: url)) throw IllegalArgumentException("WeChat article without video")
+        // Facebook photo and post links: full-size photos from the photo viewer (video posts fall through to yt-dlp).
+        (OrbitEngine.extractUrl(url) ?: url).takeIf { FacebookWeb.isPhotoOrPostUrl(it) }?.let { fb ->
+            try { FacebookWeb.resolve(applicationContext, fb) } catch (_: Throwable) { null }?.let { return customInfoToJson(it) }
+        }
 
         val ttInfo = OrbitEngine.resolveTikTok(url)
         if (ttInfo != null && ttInfo.mediaType == "image") {

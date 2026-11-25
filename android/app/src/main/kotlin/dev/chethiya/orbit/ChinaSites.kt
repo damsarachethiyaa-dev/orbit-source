@@ -154,6 +154,43 @@ object ChinaSites {
         return Regex("""https?://mpvideo\.qpic\.cn/[^"'\s<]+""").find(html)?.value?.let(::decodeJsUrl)
     }
 
+    /**
+     * Full-size address of a WeChat picture. Pages show `.../640?wx_fmt=webp` (a 640 px wide preview); `/0` is the
+     * original upload (e.g. 2338x1082 instead of 1080x500), in its own format (JPEG, PNG or animated GIF).
+     */
+    fun wechatFullImage(raw: String): String? {
+        val u = decodeJsUrl(raw).replace("&amp;", "&").trim().let { if (it.startsWith("//")) "https:$it" else it }
+        val m = Regex("""^https?://mmbiz\.qpic\.cn/([a-z_]+)/([^/?#]+)""").find(u) ?: return null
+        val kind = m.groupValues[1]
+        val fmt = when {
+            kind.endsWith("_gif") -> "gif"
+            kind.endsWith("_png") -> "png"
+            else -> "jpeg"
+        }
+        return "https://mmbiz.qpic.cn/$kind/${m.groupValues[2]}/0?wx_fmt=$fmt"
+    }
+
+    /**
+     * Every picture of a WeChat article at full size, in page order. Photo posts (图片消息, item_show_type 8) list
+     * them in `picture_page_info_list`; normal articles have them in the body (`data-src`). Covers of other
+     * articles that also appear on the page are left out.
+     */
+    fun wechatImages(html: String): List<String> {
+        val showType = Regex("""item_show_type\s*[:=]\s*'?(\d+)""").find(html)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val raw = if (showType == 8) {
+            Regex("""cdn_url\s*:\s*'([^']+)'\s*,\s*width""").findAll(html).map { it.groupValues[1] }.toList()
+        } else {
+            val start = html.indexOf("id=\"js_content\"").takeIf { it >= 0 } ?: 0
+            val endCandidates = listOf("id=\"js_pc_qr_code\"", "id=\"js_tags\"", "id=\"content_bottom_area\"")
+                .map { html.indexOf(it, start) }.filter { it > start }
+            val body = html.substring(start, endCandidates.minOrNull() ?: html.length)
+            Regex("""data-src="([^"]+)"""").findAll(body).map { it.groupValues[1] }.toList()
+        }
+        val seen = LinkedHashSet<String>()
+        for (r in raw) wechatFullImage(r)?.let { seen += it }
+        return seen.toList()
+    }
+
     fun resolveWeChat(rawUrl: String): OrbitEngine.CustomMediaInfo? {
         val clean = OrbitEngine.extractUrl(rawUrl) ?: rawUrl
         if (!isWeChatArticle(clean)) return null
@@ -171,6 +208,11 @@ object ChinaSites {
             // Most articles put the file addresses (one per quality) straight into the page.
             wechatPageVideo(html)?.let {
                 return OrbitEngine.CustomMediaInfo(title, "WeChat", author, 0, cover, it, emptyList(), "video")
+            }
+            // No video: the article's pictures, all at full size.
+            val images = wechatImages(html)
+            if (images.isNotEmpty()) {
+                return OrbitEngine.CustomMediaInfo(title, "WeChat", author, 0, images.first(), images.first(), images, "image")
             }
         } catch (_: Exception) {}
         return null

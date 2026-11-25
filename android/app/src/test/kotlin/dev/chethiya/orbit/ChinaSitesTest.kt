@@ -83,7 +83,7 @@ class ChinaSitesTest {
 
     @Test fun friendlyChineseSiteErrors() {
         assertTrue(ErrorText.friendly("WeChat Channels link").contains("mp.weixin.qq.com"))
-        assertTrue(ErrorText.friendly("WeChat article without video").startsWith("No video found"))
+        assertTrue(ErrorText.friendly("WeChat article without video").startsWith("No video or photos found"))
         assertTrue(ErrorText.friendly("ERROR: [Douyin] 1: Fresh cookies (not necessarily logged in) are needed").contains("Site accounts"))
     }
 }
