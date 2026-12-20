@@ -14,6 +14,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
@@ -235,6 +236,15 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             webViewClient = object : WebViewClient() {
+                /**
+                 * Android may take back the page's memory while Orbit is in the background. Without this the whole app
+                 * would be closed with it, running downloads included. The page is simply built again.
+                 */
+                override fun onRenderProcessGone(view: WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
+                    Log.w("Orbit", "Page process gone (crashed: ${if (Build.VERSION.SDK_INT >= 26) detail?.didCrash() else null})")
+                    if (!destroyed && !isFinishing) recreate()
+                    return true
+                }
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     if (safeInsetsJs.isNotBlank()) view?.evaluateJavascript(safeInsetsJs, null)
@@ -386,6 +396,8 @@ class MainActivity : AppCompatActivity() {
             webView.stopLoading()
             webView.destroy()
         }
+        if (::orbitPlayer.isInitialized) orbitPlayer.release()
+        thumbPool.shutdownNow()
         executor.shutdown()
         super.onDestroy()
     }
@@ -704,7 +716,15 @@ class MainActivity : AppCompatActivity() {
             am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, Math.round(level.coerceIn(0.0, 1.0) * max).toInt(), 0)
         }
         @JavascriptInterface fun playerStop() { runOnUiThread { orbitPlayer.stop() } }
-        @JavascriptInterface fun playerClose() { runOnUiThread { orbitPlayer.close() } }
+        @JavascriptInterface fun playerClose() { runOnUiThread { orbitPlayer.close(); requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED } }
+        @JavascriptInterface fun playerLoop(on: Boolean) { runOnUiThread { orbitPlayer.setLoop(on) } }
+        /** The player's rotate button: a wide video fills the screen even when auto-rotate is off. */
+        @JavascriptInterface fun playerLandscape(on: Boolean) {
+            runOnUiThread {
+                requestedOrientation = if (on) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
         @JavascriptInterface fun setBackEnabled(on: Boolean) { runOnUiThread { backCallback?.isEnabled = on } }
         @JavascriptInterface fun playerSnapshot() {
             runOnUiThread {
@@ -735,6 +755,7 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun callApi(cbId: String, path: String, method: String, bodyStr: String) {
+            if (destroyed) return
             executor.execute {
                 val responseObj = try {
                     handleApi(path, method.uppercase(), bodyStr)
@@ -1063,7 +1084,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val info = try {
-            YoutubeDL.getInstance().getInfo(req)
+            OrbitEngine.readInfo(url, req)
         } catch (e: Exception) {
             val videoFallback = listOfNotNull(igInfo, ttInfo, twInfo).firstOrNull {
                 it.mediaType == "video" && it.directVideoUrl.isNotBlank()
@@ -1462,8 +1483,8 @@ class MainActivity : AppCompatActivity() {
                         latestVersion = "v$tag"
                         releaseName = data.optString("name", "Orbit $latestVersion")
                         downloadUrl = apkUrl
-                        if (hasUpdate) notifyUpdateOnce(latestVersion)
                         hasUpdate = isNewerVersion(tag, BuildConfig.VERSION_NAME)
+                        if (hasUpdate) notifyUpdateOnce(latestVersion)
                         break
                     }
                 }
@@ -1708,7 +1729,7 @@ class MainActivity : AppCompatActivity() {
             addOption("--playlist-end", "200")
             addOption("--socket-timeout", "20")
         }
-        val out = try { YoutubeDL.getInstance().execute(req).out } catch (e: Exception) { throw IllegalArgumentException(cleanErrorMessage(e.message)) }
+        val out = try { OrbitEngine.withYtDlp { YoutubeDL.getInstance().execute(req).out } } catch (e: Exception) { throw IllegalArgumentException(cleanErrorMessage(e.message)) }
         val data = JSONObject(out)
         val entries = data.optJSONArray("entries") ?: JSONArray()
         val items = JSONArray()
@@ -2010,7 +2031,7 @@ class MainActivity : AppCompatActivity() {
                 addOption("--socket-timeout", "15")
                 addOption("--no-warnings")
             }
-            val out = YoutubeDL.getInstance().execute(req).out
+            val out = OrbitEngine.withYtDlp { YoutubeDL.getInstance().execute(req).out }
             for (line in out.lines()) {
                 if (!line.trim().startsWith("{")) continue
                 val o = try { JSONObject(line) } catch (_: Exception) { continue }

@@ -57,11 +57,13 @@ class OrbitPlayer(private val activity: MainActivity, private val root: FrameLay
                 main.removeCallbacks(ticker)
                 if (isPlaying) main.post(ticker) else emit()
             }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { emit() }
             override fun onPlaybackStateChanged(state: Int) { emit() }
             override fun onPositionDiscontinuity(o: Player.PositionInfo, n: Player.PositionInfo, reason: Int) { emit() }
             override fun onRenderedFirstFrame() {
                 firstFrameSent = true
-                send(JSONObject().put("ev", "first"))
+                val s = p.videoSize
+                send(JSONObject().put("ev", "first").put("w", (s.width * s.pixelWidthHeightRatio).toInt()).put("h", s.height))
             }
             override fun onPlayerError(error: PlaybackException) {
                 android.util.Log.w("OrbitPlayer", "Playback failed: ${error.errorCodeName}", error)
@@ -140,6 +142,9 @@ class OrbitPlayer(private val activity: MainActivity, private val root: FrameLay
 
     fun setRate(rate: Float) { player?.setPlaybackSpeed(rate) }
 
+    /** Plays the current item again and again, without a gap. */
+    fun setLoop(loop: Boolean) { player?.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF }
+
     fun setMuted(muted: Boolean) { player?.volume = if (muted) 0f else 1f }
 
     fun setRect(left: Int, top: Int, width: Int, height: Int) {
@@ -210,6 +215,7 @@ class OrbitPlayer(private val activity: MainActivity, private val root: FrameLay
         send(JSONObject().apply {
             put("ev", "state")
             put("playing", p.isPlaying)
+            put("want", p.playWhenReady && p.playbackState != Player.STATE_ENDED)   // also true while it is still loading
             put("pos", p.currentPosition)
             put("dur", if (p.duration == C.TIME_UNSET) 0 else p.duration)
             put("buffering", p.playbackState == Player.STATE_BUFFERING)

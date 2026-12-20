@@ -15,7 +15,20 @@ class QuickDownloadActivity : Activity() {
         val files = SharedImport.streams(intent)
         if (files.isNotEmpty()) {
             val from = if (Build.VERSION.SDK_INT >= 22) referrer?.host else null
-            SharedImport.importAsync(this, files, SharedImport.sourceLabel(from))
+            // The service keeps the right to read these files until they are copied; this window closes right away.
+            val clip = android.content.ClipData.newRawUri("", files[0])
+            files.drop(1).forEach { clip.addItem(android.content.ClipData.Item(it)) }
+            val import = Intent(this, DownloadService::class.java).apply {
+                action = DownloadService.ACTION_IMPORT
+                putExtra(DownloadService.EXTRA_SITE, SharedImport.sourceLabel(from))
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            try {
+                androidx.core.content.ContextCompat.startForegroundService(this, import)
+            } catch (_: Exception) {
+                SharedImport.importAsync(this, files, SharedImport.sourceLabel(from)) {}
+            }
             Toast.makeText(applicationContext, "Orbit: saving to your library…", Toast.LENGTH_SHORT).show()
             finish()
             return

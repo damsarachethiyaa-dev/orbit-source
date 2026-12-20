@@ -824,4 +824,96 @@ body.drop::after { content: "Drop a link to download"; position: fixed; inset: 1
 .preview .p-thumb img { animation: thumbIn .9s var(--ease-emph) both; }
 @keyframes thumbIn { from { transform: scale(1.06); opacity: .4; } to { transform: none; opacity: 1; } }
 
+/* ---------------- popup, cards and counters (v6) ---------------- */
+/* Popup: same dark surface, rounding and accent as the dock and cards. Centred without translate, so it can use the full width. */
+.toast, .toast.on { left: 14px; right: 14px; margin: 0 auto; }
+.toast { width: fit-content; max-width: 440px; min-height: 48px; padding: 6px 8px 6px 18px; border-radius: 24px; background: var(--dock-bg); color: var(--fg); box-shadow: 0 2px 14px rgba(0, 0, 0, .55), 0 0 0 .5px rgba(255, 255, 255, .1); transform: translateY(20px) scale(.96); transition: opacity .22s, transform .42s cubic-bezier(.2, 1.1, .3, 1); }
+.toast.on { transform: none; }
+/* Compact: half the screen wide, like a small card above the dock. */
+.toast.rich { width: max(50vw, 252px); max-width: 300px; min-height: 60px; padding: 8px; gap: 10px; border-radius: 20px; }
+.toast .sb-copy { flex: 1; min-width: 0; padding: 4px 0; }
+.toast .sb-msg { display: block; padding: 0; font-size: .9rem; font-weight: 500; line-height: 1.3; overflow: hidden; }
+.toast.rich .sb-msg, .toast .sb-sub { white-space: nowrap; text-overflow: ellipsis; }
+.toast .sb-sub { display: block; margin-top: 1px; font-size: .78rem; font-weight: 400; color: var(--dim); overflow: hidden; }
+.toast.err .sb-sub { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.sb-pic { position: relative; flex: none; width: 44px; height: 44px; border-radius: 13px; background: var(--surface-active); }
+.sb-pic img { width: 100%; height: 100%; border-radius: 13px; object-fit: cover; display: block; }
+.sb-pic i { position: absolute; right: -4px; bottom: -4px; width: 17px; height: 17px; border-radius: 50%; display: flex; align-items: center; justify-content: center; border: 2.5px solid var(--dock-bg); box-sizing: content-box; background: #81c995; color: #0d3b1e; }
+.sb-pic .ico { width: 100%; height: 100%; display: block; }
+.sb-pic i.error { background: #f28b82; color: #4a0e0a; }
+.sb-pic i svg { width: 12px; height: 12px; stroke-width: 3.2; }
+.toast.on .sb-pic i { animation: pop .42s .16s var(--ease-emph) both; }
+.toast .sb-act, .toast.err .sb-act { height: 38px; padding: 0 16px; border-radius: 19px; background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+.toast .sb-act:active { background: var(--accent-border); }
+.toast.rich .sb-msg { font-size: .86rem; }
+.toast.rich .sb-sub { font-size: .75rem; }
+.toast.rich .sb-act { height: 36px; padding: 0 13px; font-size: .82rem; }
+.toast.rich.err { width: max(64vw, 300px); max-width: 380px; }
+
+/* Site icons are complete tiles already: shown edge to edge, without a frame around them. */
+.ico { border-radius: 23%; background-color: transparent; background-size: 100%; }
+.supported-platforms .ico { width: 28px; height: 28px; border-radius: 23%; }
+.p-site .ico { width: 26px; height: 26px; border-radius: 23%; }
+
+body.viewing .toast { bottom: calc(226px + var(--safe-bottom)); }
+
+/* Download cards: icon, one-line title and state on top; full-width buttons below. */
+.q { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 14px; border-radius: 24px; }
+.q .ico { width: 52px; height: 52px; }
+.q-row { grid-column: 1 / -1; display: flex; gap: 8px; animation: staggerIn .36s var(--ease-emph) both; }
+.q-row .iconbtn { flex: 1; min-width: 0; height: 44px; border-radius: 22px; font-size: .88rem; }
+.q-row .iconbtn.sq { flex: none; width: 44px; }
+.q-row .iconbtn.sq span:not(.rip-host):not(.rip) { display: none; }
+.q-act .iconbtn.plain { background: transparent; color: var(--dim); }
+.iconbtn.dots svg { stroke-width: 3.2; stroke-linecap: round; }
+.q-title { display: block; white-space: nowrap; }
+.q-sub, .n-copy small, .status-chip { font-variant-numeric: tabular-nums; }
+/* Progress moves at the pace it is measured, so the bar glides instead of stepping. */
+.bar i, .n-bar i { transition: width .85s linear; }
+.q.error .q-sub { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+
+/* ---------------- player (v6) ---------------- */
+.v-center { position: absolute; left: 0; right: 0; top: 50%; margin-top: -38px; height: 76px; display: flex; align-items: center; justify-content: center; gap: 34px; pointer-events: none; z-index: 2; transition: opacity .2s, transform .3s var(--ease-emph); }
+.v-center button { pointer-events: auto; position: relative; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; color: #fff; background: rgba(0, 0, 0, .46); transition: transform .2s var(--ease-emph), background .2s; }
+.v-center button:active { transform: scale(.9); background: rgba(0, 0, 0, .62); }
+.v-center .v-play { width: 76px; height: 76px; }
+.v-center .v-play svg { width: 38px; height: 38px; }
+.v-jump { width: 54px; height: 54px; }
+.v-jump svg { width: 32px; height: 32px; stroke-width: 1.7; }
+.v-jump b { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding-top: 1px; font-size: .58rem; font-weight: 700; }
+.viewer[data-kind="photo"] .v-center, .viewer.editing .v-center, .viewer.in-trash[data-kind="photo"] .v-center { display: none; }
+.viewer.hide-ui .v-center, .viewer.hero-bars .v-center, .viewer.closing .v-center, .viewer.dragging .v-center, .viewer.scrubbing .v-center, .viewer.back-drag .v-center { opacity: 0; transform: scale(.94); }
+.viewer.hide-ui .v-center button, .viewer.hero-bars .v-center button, .viewer.closing .v-center button { pointer-events: none; }
+/* Loading is a ring around the play button. */
+.v-spin { width: 82px; height: 82px; margin: -44px; border-color: transparent; border-top-color: #fff; z-index: 3; box-sizing: content-box; }
+.v-controls { gap: 2px; padding: 0 10px 0 20px; }
+.v-vol.on { color: var(--accent); background: rgba(255, 255, 255, .14); }
+.v-speed { width: auto; min-width: 44px; padding: 0 8px; font-size: .88rem; font-weight: 600; }
+.v-vol:active { background: rgba(255, 255, 255, .18); }
+.v-seek-fill, .v-seek-rest { transition: top .2s var(--ease-emph), height .2s var(--ease-emph); }
+.v-seek-rest { top: 16px; height: 8px; border-radius: 4px; background: rgba(255, 255, 255, .34); }
+.v-seek-rest i { top: 2px; right: 3px; }
+.v-seek-knob { top: 8px; height: 24px; }
+.v-seek.drag .v-seek-fill, .v-seek.drag .v-seek-rest { top: 13px; height: 14px; border-radius: 7px; }
+.v-seek.drag .v-seek-rest i { top: 5px; right: 5px; }
+.v-seek.drag .v-seek-knob { top: 2px; height: 36px; }
+.v-seek-tip { position: absolute; left: 0; bottom: 92px; padding: 7px 14px; border-radius: 18px; background: rgba(30, 30, 30, .94); font-size: .95rem; font-weight: 600; font-variant-numeric: tabular-nums; opacity: 0; pointer-events: none; transition: opacity .15s; }
+.v-seek.drag .v-seek-tip { opacity: 1; }
+.v-rate-pill { position: absolute; left: 50%; top: calc(78px + var(--safe-top)); padding: 8px 16px; border-radius: 18px; background: rgba(0, 0, 0, .6); font-size: .88rem; font-weight: 600; opacity: 0; transform: translate(-50%, -8px); transition: opacity .18s, transform .25s var(--ease-emph); pointer-events: none; z-index: 2; }
+.viewer.fast .v-rate-pill { opacity: 1; transform: translate(-50%, 0); }
+.v-skip { top: 30%; }
+/* Audio shows its name; the round cover sits above the controls. */
+.viewer[data-kind="audio"] .v-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; position: absolute; left: 32px; right: 32px; top: calc(50% + 66px); text-align: center; font-size: 1.1rem; font-weight: 500; }
+.viewer[data-kind="audio"] .v-audio { position: absolute; top: calc(50% - 250px); }
+@media (max-height: 520px) {
+  .v-center { margin-top: -50px; }
+  .v-controls { padding: 0 14px 0 22px; }
+  .v-seek-rest { top: 12px; height: 6px; } .v-seek-knob { top: 5px; height: 20px; }
+  .viewer[data-kind="audio"] .v-audio { display: none; }
+  .viewer[data-kind="audio"] .v-title { top: 70px; -webkit-line-clamp: 1; }
+}
+
+/* The unread number sits on the bell's corner instead of covering it. */
+.bell-count { top: 3px; right: 0; min-width: 14px; height: 15px; padding: 0 3px; font-size: .6rem; }
+
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; } }

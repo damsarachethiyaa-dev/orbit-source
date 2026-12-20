@@ -562,14 +562,23 @@
     <div class="crop-box" id="cropBox"><i data-h="tl"></i><i data-h="tr"></i><i data-h="bl"></i><i data-h="br"></i></div>
     <div class="v-title" id="playerTitle"></div>
     <div class="v-err" id="vErr" hidden>This file can't be played here. Try Open with another app from the menu.</div>
+    <div class="v-rate-pill" id="vFast">2× speed</div>
+    <div class="v-center" id="vCenter">
+      <button type="button" class="v-jump" id="vBack" aria-label="Back 10 seconds"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.6-5.9L4 8.5M4 4v4.5h4.5"/></svg><b>10</b></button>
+      <button type="button" class="v-play" id="vPlay" aria-label="Play or pause"><svg viewBox="0 0 24 24" class="fill" id="vPlayIco"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg></button>
+      <button type="button" class="v-jump" id="vFwd" aria-label="Forward 10 seconds"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.6-5.9L20 8.5M20 4v4.5h-4.5"/></svg><b>10</b></button>
+    </div>
     <div class="v-overlay" id="vOverlay">
       <div class="v-controls" id="vControls">
-      <button type="button" class="v-play" id="vPlay" aria-label="Play or pause"><svg viewBox="0 0 24 24" class="fill" id="vPlayIco"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg></button>
       <span class="v-time" id="vTime">0:00 / 0:00</span>
+      <span class="tb-gap"></span>
+      <button type="button" class="v-vol v-speed" id="vSpeed" aria-label="Playback speed">1×</button>
+      <button type="button" class="v-vol" id="vLoop" aria-label="Loop"><svg viewBox="0 0 24 24"><path d="M17 3l3.5 3.5L17 10M3.5 11.5v-1a4 4 0 0 1 4-4h13M7 21l-3.5-3.5L7 14M20.5 12.5v1a4 4 0 0 1-4 4h-13"/></svg></button>
+      <button type="button" class="v-vol" id="vRotate" aria-label="Full screen" hidden><svg viewBox="0 0 24 24"><path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"/></svg></button>
       <button type="button" class="v-vol" id="vVol" aria-label="Mute"><svg viewBox="0 0 24 24" class="fill" id="vVolIco"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4zM14 3.23v2.06a7 7 0 0 1 0 13.42v2.06a9 9 0 0 0 0-17.54z"/></svg></button>
     </div>
       <div class="v-vol-pop" id="vVolPop"><i id="vVolFill"></i></div>
-      <div class="v-seek" id="vSeek"><div class="v-seek-fill" id="vSeekFill"></div><div class="v-seek-rest" id="vSeekRest"><i></i></div><div class="v-seek-knob" id="vSeekKnob"></div></div>
+      <div class="v-seek" id="vSeek"><div class="v-seek-fill" id="vSeekFill"></div><div class="v-seek-rest" id="vSeekRest"><i></i></div><div class="v-seek-knob" id="vSeekKnob"></div><div class="v-seek-tip" id="vSeekTip"></div></div>
     </div>
   </div>
   <div class="v-bottom" id="vBottom">

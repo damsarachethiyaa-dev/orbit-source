@@ -66,6 +66,7 @@ object OrbitEngine {
 
         executor.execute {
             val appCtx = context.applicationContext
+            try { splitPhotoPosts(appCtx) } catch (_: Exception) {}
             try {
                 YoutubeDL.getInstance().init(appCtx)
                 engineReady = true
@@ -82,11 +83,92 @@ object OrbitEngine {
             }
             initLatch.countDown()
 
-            try {
-                YoutubeDL.getInstance().updateYoutubeDL(appCtx, YoutubeDL.UpdateChannel.STABLE)
-                ytDlpVersion = YoutubeDL.getInstance().version(appCtx) ?: ytDlpVersion
-            } catch (_: Exception) {
+            refreshYtDlp(appCtx)
+        }
+    }
+
+    // ---- yt-dlp: use and update ---------------------------------------------------------------
+    // Updating replaces the program's files. Doing that while a download runs from them breaks the download,
+    // so every use holds the read side of this lock and an update needs it all to itself.
+    private val ytDlpLock = java.util.concurrent.locks.ReentrantReadWriteLock()
+    private const val YTDLP_CHECKED = "ytdlp_checked_at"
+    private const val YTDLP_NIGHTLY = "ytdlp_nightly"
+
+    fun <T> withYtDlp(block: () -> T): T {
+        val lock = ytDlpLock.readLock()
+        lock.lock()
+        try { return block() } finally { lock.unlock() }
+    }
+
+    // YouTube's "not a bot" check depends on which of its apps is asking: another one often gets through.
+    val ytClients = listOf("tv,web_embedded", "ios,mweb", "android_vr")
+    /** The one that got through last time; used from the start until Orbit is closed. */
+    @Volatile var ytClient: String? = null
+    private val ytHost = Regex("""^https?://([^/]+\.)?(youtube\.com|youtu\.be)/""", RegexOption.IGNORE_CASE)
+    fun useClient(req: com.yausername.youtubedl_android.YoutubeDLRequest, clients: String) { req.addOption("--extractor-args", "youtube:player_client=$clients") }
+    fun isBotCheck(e: Exception): Boolean {
+        val m = (e.message ?: "").lowercase()
+        return m.contains("sign in to confirm you") && !m.contains("confirm your age")
+    }
+
+    /** Reads a link's details, trying YouTube's other apps when it asks for proof of being human. */
+    fun readInfo(url: String, req: com.yausername.youtubedl_android.YoutubeDLRequest): com.yausername.youtubedl_android.mapper.VideoInfo {
+        val known = ytClient?.takeIf { ytHost.containsMatchIn(url) }
+        if (known != null) useClient(req, known)
+        try {
+            return withYtDlp { YoutubeDL.getInstance().getInfo(req) }
+        } catch (e: Exception) {
+            if (!isBotCheck(e)) throw e
+            for (c in ytClients) {
+                if (c == known) continue
+                useClient(req, c)
+                try { return withYtDlp { YoutubeDL.getInstance().getInfo(req) }.also { ytClient = c } } catch (_: Exception) {}
             }
+            throw e
+        }
+    }
+    fun isYouTube(url: String) = ytHost.containsMatchIn(url)
+
+    /** The regular check: twice a day at most, and only in a quiet moment, so a link shared just now never waits for it. */
+    private fun refreshYtDlp(context: Context) {
+        val p = prefs(context)
+        if (System.currentTimeMillis() - p.getLong(YTDLP_CHECKED, 0L) < 12 * 3600_000L) return
+        repeat(20) {
+            try { Thread.sleep(20_000) } catch (_: InterruptedException) { return }
+            val idle = activeJobs.none { it.state == "queued" || it.state == "downloading" || it.state == "processing" }
+            if (idle && ytDlpLock.writeLock().tryLock()) {
+                try { updateYtDlp(context) } finally { ytDlpLock.writeLock().unlock() }
+                return
+            }
+        }
+    }
+
+    /**
+     * Sites change and an older yt-dlp stops understanding them. After such a failure the newest build is fetched
+     * (at most every three hours). True when there is a newer one now, so trying again makes sense.
+     */
+    fun updateYtDlpAfterFailure(context: Context): Boolean {
+        val p = prefs(context)
+        val recent = System.currentTimeMillis() - p.getLong(YTDLP_CHECKED, 0L) < 3 * 3600_000L
+        if (recent && p.getBoolean(YTDLP_NIGHTLY, false)) return false
+        if (!ytDlpLock.writeLock().tryLock(20, java.util.concurrent.TimeUnit.SECONDS)) return false
+        return try {
+            p.edit().putBoolean(YTDLP_NIGHTLY, true).apply()
+            updateYtDlp(context)
+        } finally { ytDlpLock.writeLock().unlock() }
+    }
+
+    private fun updateYtDlp(context: Context): Boolean {
+        val p = prefs(context)
+        val channel = if (p.getBoolean(YTDLP_NIGHTLY, false)) YoutubeDL.UpdateChannel.NIGHTLY else YoutubeDL.UpdateChannel.STABLE
+        return try {
+            val status = YoutubeDL.getInstance().updateYoutubeDL(context, channel)
+            ytDlpVersion = YoutubeDL.getInstance().version(context) ?: ytDlpVersion
+            p.edit().putLong(YTDLP_CHECKED, System.currentTimeMillis()).apply()
+            status == YoutubeDL.UpdateStatus.DONE
+        } catch (e: Exception) {
+            android.util.Log.w("OrbitEngine", "yt-dlp update failed", e)
+            false
         }
     }
 
@@ -277,6 +359,36 @@ object OrbitEngine {
         return null
     }
 
+    /** Library id of photo [index] of a download: the first one keeps the download's own id. */
+    fun photoId(jobId: String, index: Int) = if (index == 0) jobId else "${jobId}_${index + 1}"
+
+    /** Older versions kept a post's photos behind one entry, which hid all but the first. Each becomes its own item. */
+    @Synchronized
+    fun splitPhotoPosts(context: Context) {
+        val arr = readHistory(context)
+        val next = JSONArray()
+        var changed = false
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val files = item.optJSONArray("files")
+            if (files == null || files.length() < 2 || item.optBoolean("vault")) { next.put(item); continue }
+            changed = true
+            for (n in 0 until files.length()) {
+                val path = files.optString(n)
+                if (!mediaExists(context, path)) continue
+                next.put(JSONObject(item.toString()).apply {
+                    remove("files")
+                    put("id", photoId(item.optString("id"), n))
+                    put("title", item.optString("title").replace(Regex("""\s*\(\d+ Photos\)$"""), ""))
+                    put("file", path)
+                    if (n > 0) put("thumb", "")
+                    put("size", try { context.contentResolver.openAssetFileDescriptor(mediaUri(context, path), "r")?.use { it.length } ?: 0L } catch (_: Exception) { 0L })
+                })
+            }
+        }
+        if (changed) writeHistory(context, next)
+    }
+
     fun currentDefaultQuality(context: Context): String {
         return prefs(context).getString("default_quality", "best") ?: "best"
     }
@@ -425,7 +537,7 @@ object OrbitEngine {
             put("t", System.currentTimeMillis() / 1000L)
         }
         next.put(item)
-        for (i in 0 until minOf(arr.length(), 199)) {
+        for (i in 0 until minOf(arr.length(), 399)) {
             val old = arr.optJSONObject(i) ?: continue
             if (old.optString("id") != id) {
                 next.put(old)
@@ -534,6 +646,7 @@ object OrbitEngine {
             put("directUrl", job.directUrl)
             put("shareReady", job.shareReady)
             put("attempts", attempts)
+            put("paused", job.state == "paused" && job.stage == "Paused")   // paused by the user: comes back paused
             put("imageUrls", JSONArray(job.imageUrls))
         })
         prefs(context).edit().putString(PENDING_KEY, root.toString()).apply()
@@ -563,7 +676,7 @@ object OrbitEngine {
                 site = o.optString("site", "Video"),
                 thumb = o.optString("thumb"),
                 quality = o.optString("quality", "best"),
-                state = "queued",
+                state = if (o.optBoolean("paused")) "paused" else "queued",
                 isImage = o.optBoolean("isImage"),
                 directUrl = o.optString("directUrl"),
                 imageUrls = urls,

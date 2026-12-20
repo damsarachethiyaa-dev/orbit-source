@@ -40,10 +40,10 @@ object ErrorText {
         if (has("no video formats found", "no video stream found")) return "No downloadable video found. The post might be private, restricted or need an account."
 
         // The site or the network
-        if (has("http error 404", "404: not found")) return "That page doesn't exist (404). Check the link."
-        if (has("http error 429", "too many requests", "rate limit", "rate-limit")) return "The site is limiting downloads right now. Wait a minute and try again."
-        if (has("http error 403", "403: forbidden")) return "The site blocked this download (403). Try again later, or sign in under Settings, then Site accounts."
-        if (has("http error 5")) return "The site is having problems right now. Try again in a few minutes."
+        if (has("http error 404", "returned http 404", "returned http 410", "404: not found")) return "That page doesn't exist (404). Check the link."
+        if (has("http error 429", "returned http 429", "too many requests", "rate limit", "rate-limit")) return "The site is limiting downloads right now. Wait a minute and try again."
+        if (has("http error 403", "returned http 403", "403: forbidden")) return "The site blocked this download (403). Try again later, or sign in under Settings, then Site accounts."
+        if (has("http error 5", "returned http 5")) return "The site is having problems right now. Try again in a few minutes."
         if (has("unable to download webpage", "failed to resolve", "name or service not known", "no address associated", "network is unreachable",
                 "timed out", "connection reset", "connection refused", "temporary failure in name resolution")) return "Couldn't reach the site. Check your connection and try again."
         if (has("is not a valid url", "unsupported url")) return "Orbit can't download from this link. Paste the link of a video, post or song."

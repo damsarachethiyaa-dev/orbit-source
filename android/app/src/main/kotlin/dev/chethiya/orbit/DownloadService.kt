@@ -50,6 +50,7 @@ class DownloadService : Service() {
         const val ACTION_CANCEL_DOWNLOAD = "dev.chethiya.orbit.action.CANCEL_DOWNLOAD"
         const val ACTION_CANCEL_ALL = "dev.chethiya.orbit.action.CANCEL_ALL"
         const val ACTION_RESUME = "dev.chethiya.orbit.action.RESUME"
+        const val ACTION_IMPORT = "dev.chethiya.orbit.action.IMPORT"
         const val ACTION_CONVERT = "dev.chethiya.orbit.action.CONVERT"
         const val EXTRA_URL = "extra_url"
         const val EXTRA_JOB_ID = "extra_job_id"
@@ -63,10 +64,12 @@ class DownloadService : Service() {
         const val EXTRA_SHARE_READY = "extra_share_ready"
         const val EXTRA_SOURCE_ID = "extra_source_id"
         const val EXTRA_MODE = "extra_mode"
+        const val EXTRA_CLEAR_NOTIFICATION = "extra_clear_notification"
         const val ACTION_PAUSE_DOWNLOAD = "dev.chethiya.orbit.action.PAUSE"
         const val ACTION_RESUME_DOWNLOAD = "dev.chethiya.orbit.action.RESUME_ONE"
         const val CHANNEL_ID = "orbit_downloads_channel"
         private const val ORBIT_BLUE = 0xFF1A73E8.toInt()
+        private const val ERROR_RED = 0xFFD93025.toInt()
         private const val RESULT_GROUP = "orbit_results"
         const val CHANNEL_NAME = "Downloads in progress"
         const val RESULT_CHANNEL_ID = "orbit_results_channel"
@@ -76,6 +79,7 @@ class DownloadService : Service() {
         private const val FOREGROUND_ID = 1
         private const val RESULT_SUMMARY_ID = 2
         private const val MAX_PARALLEL = 2
+        private const val PARALLEL_PHOTOS = 3
         private const val WAKE_LOCK_MS = 15 * 60 * 1000L
         private const val WAKE_RENEW_MS = 10 * 60 * 1000L
         private const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -85,6 +89,13 @@ class DownloadService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val activeJobIds = ConcurrentHashMap.newKeySet<String>()
     private val slots = Semaphore(MAX_PARALLEL, true)
+    /** Sharing and converting never queue behind downloads (which may be waiting for Wi-Fi). */
+    private val toolSlots = Semaphore(1, true)
+    private fun slotsFor(job: OrbitEngine.DownloadJob) = if (job.quality == "share" || job.quality == "convert") toolSlots else slots
+    /** Ids whose worker thread has not ended yet; a paused download may only start again after its old run is over. */
+    private val liveRuns = ConcurrentHashMap.newKeySet<String>()
+    private val resuming = ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var lastStartId = 0
     private val speedRegex = Regex("""at\s+([0-9.]+[KMGTP]?i?B/s)""", RegexOption.IGNORE_CASE)
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -114,6 +125,10 @@ class DownloadService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        networkWatcher?.let {
+            try { (getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).unregisterNetworkCallback(it) } catch (_: Exception) {}
+        }
+        networkWatcher = null
         releaseLocks()
         super.onDestroy()
     }
@@ -124,11 +139,18 @@ class DownloadService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         // Always satisfy the startForegroundService() contract first, whatever the intent holds.
         promoteToForeground()
         when (intent?.action) {
             ACTION_START_DOWNLOAD -> handleStart(intent)
             ACTION_CONVERT -> handleConvert(intent)
+            ACTION_IMPORT -> {
+                val files = intent.clipData?.let { c -> (0 until c.itemCount).mapNotNull { c.getItemAt(it).uri } }.orEmpty()
+                val key = "import_$startId"
+                liveRuns.add(key)
+                SharedImport.importAsync(this, files, intent.getStringExtra(EXTRA_SITE) ?: "Shared") { liveRuns.remove(key); scheduleIdleCheck() }
+            }
             ACTION_CANCEL_DOWNLOAD -> intent.getStringExtra(EXTRA_JOB_ID)?.let { cancelDownload(it) }
             ACTION_CANCEL_ALL -> activeJobIds.toList().forEach { cancelDownload(it) }
             ACTION_PAUSE_DOWNLOAD -> intent.getStringExtra(EXTRA_JOB_ID)?.let { pauseDownload(it) }
@@ -156,11 +178,12 @@ class DownloadService : Service() {
     /** Stops the service on the main thread once nothing is running, so it cannot race a new start command. */
     private fun scheduleIdleCheck() {
         handler.post {
-            if (activeJobIds.isEmpty() && waitingForNetwork.isEmpty()) {
+            waitingForNetwork.removeAll { OrbitEngine.jobsById[it]?.state != "paused" }
+            if (activeJobIds.isEmpty() && waitingForNetwork.isEmpty() && resuming.isEmpty() && liveRuns.isEmpty()) {
                 handler.removeCallbacks(renewLocks)
                 releaseLocks()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                // Only stops when no newer start command is on its way; a plain stopSelf() would throw that download away.
+                if (stopSelfResult(lastStartId)) stopForeground(STOP_FOREGROUND_REMOVE)
             } else {
                 updateForegroundNotification(force = true)
             }
@@ -212,6 +235,11 @@ class DownloadService : Service() {
         val jobId = intent.getStringExtra(EXTRA_JOB_ID)?.takeIf { it.isNotBlank() }
             ?: UUID.randomUUID().toString().substring(0, 8)
         if (!activeJobIds.add(jobId)) return // already running
+        // "Retry" on a failed download: its old notification has done its job.
+        intent.getIntExtra(EXTRA_CLEAR_NOTIFICATION, 0).takeIf { it != 0 }?.let {
+            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(it)
+            postResultSummary()
+        }
 
         val passedImageUrls = intent.getStringArrayListExtra(EXTRA_IMAGE_URLS) ?: arrayListOf()
         val isImage = intent.getBooleanExtra(EXTRA_IS_IMAGE, false)
@@ -242,7 +270,17 @@ class DownloadService : Service() {
 
     private fun resumePending() {
         for ((job, attempts) in OrbitEngine.loadPending(this)) {
-            if (activeJobIds.contains(job.id)) continue
+            if (activeJobIds.contains(job.id) || resuming.contains(job.id) || waitingForNetwork.contains(job.id)) continue
+            if (job.state == "paused") {
+                // Paused by the user before Android closed Orbit: back in the list, ready to continue.
+                if (OrbitEngine.jobsById[job.id] == null) {
+                    job.stage = "Paused"
+                    OrbitEngine.activeJobs.add(0, job)
+                    OrbitEngine.jobsById[job.id] = job
+                    OrbitEngine.pausedIds.add(job.id)
+                }
+                continue
+            }
             if (attempts >= OrbitEngine.MAX_RESUME_ATTEMPTS || job.url.isBlank()) {
                 OrbitEngine.removePending(this, job.id)
                 continue
@@ -289,6 +327,7 @@ class DownloadService : Service() {
 
     private fun launch(job: OrbitEngine.DownloadJob, body: () -> Unit) {
         acquireLocks()
+        liveRuns.add(job.id)
         handler.removeCallbacks(renewLocks)
         handler.postDelayed(renewLocks, WAKE_RENEW_MS)
         updateForegroundNotification(force = true)
@@ -299,10 +338,11 @@ class DownloadService : Service() {
                     if (job.state == "queued") job.state = "downloading"
                     body()
                 } finally {
-                    slots.release()
+                    slotsFor(job).release()
                 }
-            } catch (e: Exception) {
-                handleFailure(job, e)
+            } catch (e: Throwable) {
+                // Throwable: running out of memory on a huge file fails this download, not the whole app.
+                handleFailure(job, if (e is Exception) e else IOException(e.message ?: "Not enough memory for this file.", e))
             } finally {
                 finishJob(job)
             }
@@ -310,13 +350,13 @@ class DownloadService : Service() {
     }
 
     private fun waitForSlot(job: OrbitEngine.DownloadJob) {
-        while (!slots.tryAcquire(500, TimeUnit.MILLISECONDS)) {
+        while (!slotsFor(job).tryAcquire(500, TimeUnit.MILLISECONDS)) {
             if (!isActive(job)) throw CancellationException("cancelled while queued")
             if (job.stage.isBlank()) job.stage = "Waiting for a free slot"
         }
         if (job.stage == "Waiting for a free slot") job.stage = ""
         if (!isActive(job)) {
-            slots.release()
+            slotsFor(job).release()
             throw CancellationException("cancelled while queued")
         }
     }
@@ -333,13 +373,22 @@ class DownloadService : Service() {
         OrbitEngine.pausedIds.add(jobId)
         activeJobIds.remove(jobId)
         try { YoutubeDL.getInstance().destroyProcessById(jobId) } catch (_: Exception) {}
-        OrbitEngine.removePending(this, jobId)
+        OrbitEngine.savePending(this, job, 0)   // remembered as paused, also when Android closes Orbit meanwhile
         updateForegroundNotification(force = true)
     }
 
     private fun resumeDownload(jobId: String) {
         val job = OrbitEngine.jobsById[jobId] ?: return
-        if (job.state != "paused" || !activeJobIds.add(jobId)) return
+        if (job.state != "paused") { resuming.remove(jobId); return }
+        if (liveRuns.contains(jobId)) {
+            // The run that was paused is still winding down. Starting now would let it fail the new one.
+            resuming.add(jobId)
+            job.stage = "Resuming…"
+            handler.postDelayed({ resumeDownload(jobId); scheduleIdleCheck() }, 200)
+            return
+        }
+        resuming.remove(jobId)
+        if (!activeJobIds.add(jobId)) return
         OrbitEngine.pausedIds.remove(jobId)
         waitingForNetwork.remove(jobId)
         job.state = "queued"
@@ -370,6 +419,7 @@ class DownloadService : Service() {
     private fun cancelDownload(jobId: String) {
         if (OrbitEngine.pausedIds.remove(jobId)) cleanupJobFiles(jobId)
         waitingForNetwork.remove(jobId)
+        resuming.remove(jobId)
         OrbitEngine.jobsById[jobId]?.state = "cancelled"
         activeJobIds.remove(jobId)
         try { YoutubeDL.getInstance().destroyProcessById(jobId) } catch (_: Exception) {}
@@ -380,7 +430,8 @@ class DownloadService : Service() {
 
     private fun finishJob(job: OrbitEngine.DownloadJob) {
         activeJobIds.remove(job.id)
-        OrbitEngine.removePending(this, job.id)
+        // Paused or waiting for the network: kept, so it isn't forgotten if Android closes Orbit.
+        if (job.state != "paused") OrbitEngine.removePending(this, job.id)
         job.stage = if (job.state == "done" || job.state == "paused") job.stage else ""
         if (job.state == "done" && job.quality == "share") {
             // Sharing isn't a download: once the share sheet is open, take its card off the downloads list.
@@ -389,8 +440,9 @@ class DownloadService : Service() {
             OrbitEngine.activeJobs.remove(job)
         } else if (job.state == "done") {
             OrbitEngine.addNotice(this, job.id, "done", job.title.ifBlank { "Download" },
-                when { job.quality == "convert" && job.file.isBlank() -> job.stage.ifBlank { "Done" }; job.quality == "convert" -> "Converted copy saved"; job.isImage -> "Photo saved"; job.quality == "audio" -> "Audio saved"; else -> "Video saved" }, job.thumb, job.url)
+                when { job.quality == "convert" && job.file.isBlank() -> job.stage.ifBlank { "Done" }; job.quality == "convert" -> "Converted copy saved"; job.isImage -> job.stage.ifBlank { "Photo saved" }; job.quality == "audio" -> "Audio saved"; else -> "Video saved" }, job.thumb, job.url)
         }
+        liveRuns.remove(job.id)
         scheduleIdleCheck()
     }
 
@@ -431,12 +483,12 @@ class DownloadService : Service() {
         OrbitEngine.addNotice(this, job.id, "error", shownTitle, message, job.thumb, job.url)
         val notification = NotificationCompat.Builder(this, RESULT_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_nf_error)
-            .setContentTitle(shownTitle)
-            .setContentText(message)
+            .setContentTitle(if (hasPlaceholderTitle(job)) title else shortTitle(job))
+            .setContentText(ShortText.error(message))
             .setSubText(prettySite(job.site))
             .setShowWhen(true)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
-            .setColor(0xFFD93025.toInt())
+            .setColor(ERROR_RED)
             .setGroup(RESULT_GROUP)
             .setAutoCancel(true)
             .setContentIntent(PendingIntent.getActivity(
@@ -454,6 +506,7 @@ class DownloadService : Service() {
                     val retry = Intent(this@DownloadService, DownloadService::class.java).apply {
                         action = ACTION_START_DOWNLOAD
                         putExtra(EXTRA_JOB_ID, UUID.randomUUID().toString().substring(0, 8))
+                        putExtra(EXTRA_CLEAR_NOTIFICATION, notifId)
                         putExtra(EXTRA_URL, job.url)
                         putExtra(EXTRA_DIRECT_URL, job.directUrl)
                         putExtra(EXTRA_QUALITY, job.quality)
@@ -491,9 +544,8 @@ class DownloadService : Service() {
             val summary = NotificationCompat.Builder(this, RESULT_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setColor(ORBIT_BLUE)
-                .setContentTitle("${results.size} downloads")
-                .setContentText("Tap to open Orbit")
-                .setStyle(style.setSummaryText("Orbit"))
+                .setContentTitle("${results.size} downloads finished")
+                .setStyle(style)
                 .setGroup(RESULT_GROUP)
                 .setGroupSummary(true)
                 .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
@@ -573,9 +625,15 @@ class DownloadService : Service() {
     }
 
     private fun shownTitle(j: OrbitEngine.DownloadJob) = when {
-        !hasPlaceholderTitle(j) -> j.title
-        j.quality == "share" -> "Getting the video ready to share"
-        else -> "Getting video details…"
+        !hasPlaceholderTitle(j) -> shortTitle(j)
+        j.quality == "share" -> "Preparing to share"
+        else -> "Reading link…"
+    }
+
+    /** "Night drive" instead of the whole caption; a post without words becomes "TikTok video". */
+    private fun shortTitle(j: OrbitEngine.DownloadJob, max: Int = 36): String {
+        val kind = when { j.isImage -> "photo"; j.quality == "audio" -> "audio"; else -> "video" }
+        return ShortText.title(j.title, max, listOfNotNull(prettySite(j.site), kind).joinToString(" ").replaceFirstChar { it.uppercase() })
     }
 
     private fun servicePending(requestCode: Int, act: String, jobId: String? = null): PendingIntent =
@@ -599,7 +657,7 @@ class DownloadService : Service() {
             .setContentIntent(openAppIntent())
 
         when (running.size) {
-            0 -> if (waitingForNetwork.isNotEmpty()) builder.setContentTitle("Waiting for connection").setContentText("Your downloads continue as soon as you're back online")
+            0 -> if (waitingForNetwork.isNotEmpty()) builder.setContentTitle("Waiting for connection").setContentText("Continues when you're back online")
                 else builder.setContentTitle("Orbit").setContentText("Getting ready…").setProgress(0, 0, true)
             1 -> {
                 val j = running[0]
@@ -607,8 +665,7 @@ class DownloadService : Service() {
                 val text = describe(j)
                 builder.setContentTitle(shownTitle(j))
                     .setContentText(text)
-                    .setSubText(prettySite(j.site))
-                    .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                    .setSubText(if (pct > 0 && j.state == "downloading") "$pct%" else prettySite(j.site))   // collapsed notifications hide the text line
                     .setProgress(100, pct, j.state == "queued" || j.state == "processing" || (pct == 0 && j.speed.isBlank()))
                 jobThumb(j)?.let { builder.setLargeIcon(it) }
                 if (j.state == "downloading" && !j.isImage && j.quality != "convert" && j.quality != "share") {
@@ -618,11 +675,11 @@ class DownloadService : Service() {
             }
             else -> {
                 val avg = running.map { it.percent }.average().toInt().coerceIn(0, 100)
-                val inbox = NotificationCompat.InboxStyle().setSummaryText("$avg% overall")
-                running.take(5).forEach { inbox.addLine("${shownTitle(it)}  ·  ${if (it.state == "queued") "waiting" else "${it.percent.toInt()}%"}") }
+                val inbox = NotificationCompat.InboxStyle()
+                running.take(5).forEach { inbox.addLine("${if (hasPlaceholderTitle(it)) "Reading link…" else shortTitle(it, 26)}  ·  ${if (it.state == "queued") "waiting" else "${it.percent.toInt()}%"}") }
                 if (running.size > 5) inbox.addLine("and ${running.size - 5} more")
-                builder.setContentTitle("Downloading ${running.size} items")
-                    .setContentText("$avg% overall" + (running.mapNotNull { it.speed.takeIf { s -> s.isNotBlank() } }.firstOrNull()?.let { "  ·  $it" } ?: ""))
+                builder.setContentTitle("${running.size} downloads")
+                    .setContentText("$avg%" + (running.mapNotNull { it.speed.takeIf { s -> s.isNotBlank() } }.firstOrNull()?.let { "  ·  ${tidySpeed(it)}" } ?: ""))
                     .setStyle(inbox)
                     .setProgress(100, avg, false)
                     .addAction(R.drawable.ic_nf_close, "Cancel all", servicePending(2, ACTION_CANCEL_ALL))
@@ -633,13 +690,16 @@ class DownloadService : Service() {
 
     /** "45%  ·  7.0 MB/s  ·  0:42 left", or what the download is doing right now. */
     private fun describe(j: OrbitEngine.DownloadJob): String {
-        if (j.stage.isNotBlank()) return j.stage
+        if (j.stage.isNotBlank()) return if (j.isImage && j.speed.isNotBlank()) "${j.stage}  ·  ${j.speed}" else j.stage
         if (j.state == "queued") return "Waiting to start"
         val parts = mutableListOf("${j.percent.toInt()}%")
-        if (j.speed.isNotBlank()) parts += j.speed.replace(Regex("""([0-9.]+)\s*([KMG])i?B/s"""), "$1 $2B/s")
+        if (j.speed.isNotBlank()) parts += tidySpeed(j.speed)
         if (j.eta.isNotBlank() && j.eta != "0:00") parts += "${j.eta} left"
         return parts.joinToString("  ·  ")
     }
+
+    private fun tidySpeed(speed: String) = speed.replace(Regex("""([0-9.]+)\s*([KMG])i?B/s"""), "$1 $2B/s")
+
     private fun updateForegroundNotification(force: Boolean = false) {
         val now = System.currentTimeMillis()
         if (!force && now - lastForegroundUpdate < 700) return
@@ -650,7 +710,7 @@ class DownloadService : Service() {
         } catch (_: Exception) {}
     }
 
-    private fun showCompletedNotification(job: OrbitEngine.DownloadJob, path: String, fileName: String) {
+    private fun showCompletedNotification(job: OrbitEngine.DownloadJob, path: String, fileName: String, allPaths: List<String> = listOf(path)) {
         val mime = mimeFor(fileName)
         val uri = OrbitEngine.mediaUri(this, path)
         val type = contentResolver.getType(uri) ?: mime
@@ -664,10 +724,12 @@ class DownloadService : Service() {
         val notifId = notifIdFor(job.id)
         val pOpen = PendingIntent.getActivity(this, notifId + 1, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
-        val send = Intent(Intent.ACTION_SEND).apply {
-            this.type = type
-            putExtra(Intent.EXTRA_STREAM, uri)
-            clipData = ClipData.newRawUri("", uri)
+        // A post with several photos shares all of them.
+        val uris = ArrayList(allPaths.map { OrbitEngine.mediaUri(this, it) })
+        val send = Intent(if (uris.size > 1) Intent.ACTION_SEND_MULTIPLE else Intent.ACTION_SEND).apply {
+            this.type = if (uris.size > 1) "image/*" else type
+            if (uris.size > 1) putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris) else putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri("", uri).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val pShare = PendingIntent.getActivity(
@@ -676,14 +738,14 @@ class DownloadService : Service() {
         )
 
         val preview = try {
-            MediaLibrary.thumbnail(applicationContext, job.id, path, 320)?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+            MediaLibrary.thumbnail(applicationContext, job.id, path, 720)?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
         } catch (_: Exception) { null }
-        val what = when { job.quality == "convert" -> "Copy saved"; job.isImage -> "Photo saved"; job.quality == "audio" -> "Audio saved"; else -> "Video saved" }
+        val what = when { job.quality == "convert" -> "Copy saved"; job.isImage -> job.stage.ifBlank { "Photo saved" }; job.quality == "audio" -> "Audio saved"; else -> "Video saved" }
         val detail = listOfNotNull(what, job.size.takeIf { it > 0 }?.let { humanSize(it) }).joinToString("  ·  ")
         val isPlayable = !job.isImage
         val note = NotificationCompat.Builder(this, RESULT_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_nf_done)
-            .setContentTitle(job.title.ifBlank { "Download complete" })
+            .setContentTitle(shortTitle(job))
             .setContentText(detail)
             .setSubText(prettySite(job.site))
             .setColor(ORBIT_BLUE)
@@ -730,11 +792,20 @@ class DownloadService : Service() {
 
     private fun isTransient(e: Exception): Boolean {
         val m = (e.message ?: "").lowercase(Locale.ROOT)
+        // yt-dlp ended without saying why: Android stopped its process in the background. It continues where it was.
+        if (e is com.yausername.youtubedl_android.YoutubeDLException && !m.contains("error:")) return true
         if (listOf("private", "sign in", "login", "unsupported url", "unavailable", "drm", "copyright", "geo", "age-restricted", "removed").any { m.contains(it) }) return false
         if (e is java.net.SocketTimeoutException || e is java.net.UnknownHostException || e is java.net.SocketException || e is javax.net.ssl.SSLException) return true
         return listOf("timed out", "timeout", "reset", "refused", "unable to download", "temporary failure", "unreachable",
             "http error 5", "read error", "incompleteread", "connection", "ended before", "dropped", "eof", "http 5", "http 429")
             .any { m.contains(it) }
+    }
+
+    /** Failures a newer yt-dlp can fix, as opposed to private, removed or blocked posts and network trouble. */
+    private fun mayBeOldYtDlp(e: Exception): Boolean {
+        val m = (e.message ?: "").lowercase(Locale.ROOT)
+        if (listOf("private", "drm", "copyright", "removed", "unsupported url", "age-restricted", "confirm your age", "logged-in", "no space left").any { m.contains(it) }) return false
+        return m.contains("error:") && networkUp()
     }
 
     private fun <T> withRetry(job: OrbitEngine.DownloadJob, tries: Int = 4, block: () -> T): T {
@@ -746,14 +817,15 @@ class DownloadService : Service() {
             } catch (e: Exception) {
                 if (!isActive(job) || e is CancellationException || attempt >= tries || !isTransient(e)) throw e
                 val wait = 2000L * attempt
-                job.stage = "Connection problem · retrying ($attempt/${tries - 1})"
+                // Photos download side by side: their own count stays on screen while one of them tries again.
+                if (!job.isImage) job.stage = "Reconnecting…"
                 updateForegroundNotification(force = true)
                 var waited = 0L
                 while (waited < wait) {
                     if (!isActive(job)) throw CancellationException("cancelled")
                     Thread.sleep(250); waited += 250
                 }
-                job.stage = ""
+                if (!job.isImage) job.stage = ""
                 attempt++
             }
         }
@@ -867,7 +939,7 @@ class DownloadService : Service() {
             }
 
             val info = try {
-                YoutubeDL.getInstance().getInfo(YoutubeDLRequest(url).apply {
+                OrbitEngine.readInfo(url, YoutubeDLRequest(url).apply {
                     OrbitEngine.cookiesForUrl(this@DownloadService, url)?.let { addOption("--cookies", it.absolutePath) }
                     addOption("--no-playlist")
                     addOption("--socket-timeout", "20")
@@ -904,16 +976,30 @@ class DownloadService : Service() {
         // Case 3: a known video job from inside the app
         val downloadUrl = passedDirectUrl ?: url
         if ((passedDirectUrl != null && passedDirectUrl != url) || isDirectStream(downloadUrl)) {
-            finishVideo(job, downloadDirect(job, downloadUrl))
-            return
+            val file = try {
+                downloadDirect(job, downloadUrl)
+            } catch (e: Exception) {
+                // Addresses handed out by TikTok, Instagram and others run out after a while (a retry, a resumed download).
+                // Read the post again instead of giving up.
+                if (!isActive(job) || passedDirectUrl == null || passedDirectUrl == url || (isTransient(e) && !networkUp())) throw e
+                Log.w(TAG, "Saved address no longer works, reading the post again", e)
+                cleanupJobFiles(job.id)
+                job.directUrl = ""
+                null
+            }
+            if (file != null) {
+                finishVideo(job, file)
+                return
+            }
         }
         try {
-            runVideoDownload(job, downloadUrl)
+            runVideoDownload(job, url)
         } catch (videoErr: Exception) {
             if (!isActive(job)) throw videoErr
-            val fallback = listOfNotNull(
-                OrbitEngine.resolveInstagram(url), OrbitEngine.resolveTikTok(url), OrbitEngine.resolveTwitter(url)
-            ).firstOrNull { it.mediaType == "video" && it.directVideoUrl.isNotBlank() } ?: throw videoErr
+            val fallback = sequenceOf<() -> OrbitEngine.CustomMediaInfo?>(
+                { OrbitEngine.resolveInstagram(url) }, { OrbitEngine.resolveTikTok(url) }, { OrbitEngine.resolveTwitter(url) },
+                { ChinaSites.resolveDouyin(url) }, { OrbitEngine.resolveXiaohongshu(url) }, { OrbitEngine.resolvePinterest(url) }
+            ).mapNotNull { try { it() } catch (_: Exception) { null } }.firstOrNull { it.mediaType == "video" && it.directVideoUrl.isNotBlank() } ?: throw videoErr
             cleanupJobFiles(job.id)
             finishVideo(job, downloadDirect(job, fallback.directVideoUrl))
         }
@@ -948,13 +1034,14 @@ class DownloadService : Service() {
         var currentUrl = initialUrl.replace("&amp;", "&").trim()
         val referer = refererFor(currentUrl)
         var useReferer = true
+        var browserUa = true
         repeat(8) {
             val u = URL(currentUrl)
             val conn = (u.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15000
                 readTimeout = 30000
                 instanceFollowRedirects = false
-                setRequestProperty("User-Agent", UA)
+                setRequestProperty("User-Agent", if (browserUa) UA else "Orbit/${BuildConfig.VERSION_NAME} (Android)")
                 setRequestProperty("Accept", if (isVideo) "*/*" else "image/*,*/*;q=0.8")
                 if (useReferer && referer.isNotBlank()) setRequestProperty("Referer", referer)
                 if (rangeFrom > 0) setRequestProperty("Range", "bytes=$rangeFrom-")
@@ -970,6 +1057,10 @@ class DownloadService : Service() {
                 code == 403 && useReferer && referer.isNotBlank() -> {
                     conn.disconnect()
                     useReferer = false
+                }
+                code == 403 && browserUa -> {   // some servers refuse a browser name that doesn't come from a browser
+                    conn.disconnect()
+                    browserUa = false
                 }
                 code >= 400 && currentUrl.contains("i.pinimg.com/originals/") -> {
                     conn.disconnect()
@@ -989,40 +1080,86 @@ class DownloadService : Service() {
         val total = cleanUrls.size
         if (total == 0) throw IOException("No photo found at that link.")
         val saved = mutableListOf<String>()
+        val sizes = mutableListOf<Long>()
         var totalBytes = 0L
         var firstName = ""
         val prefix = OrbitEngine.safeName(job.title, "orbit_${job.id}")
 
         try {
-            for ((index, imgUrl) in cleanUrls.withIndex()) {
-                if (!isActive(job)) throw CancellationException("cancelled")
-                job.stage = if (total > 1) "Photo ${index + 1} of $total" else ""
-                job.percent = index.toDouble() / total * 100.0
+            // Up to three photos at a time: big albums arrive much faster, and they are still saved in order.
+            val meter = SpeedMeter()
+            val bytesIn = java.util.concurrent.atomic.AtomicLong()
+            val part = java.util.concurrent.atomic.AtomicIntegerArray(total)   // each photo's progress, 0..1000
+            var failure: Exception? = null
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(minOf(PARALLEL_PHOTOS, total))
+            val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+            fun paint() {
+                val sum = (0 until total).sumOf { part.get(it) }
+                job.percent = (sum / 10.0 / total).coerceIn(0.0, 99.0)
+                meter.sample(bytesIn.get(), System.currentTimeMillis()).takeIf { it > 0 }?.let { job.speed = formatSpeed(it) }
                 updateForegroundNotification()
-
-                val downloaded = withRetry(job) { downloadOneImage(imgUrl, dir, prefix, job.id, index, total) { isActive(job) } }
-                // WebP / AVIF / HEIC → JPEG, so the photo opens on every phone, PC and app.
-                val target = MediaTools.photoToJpeg(downloaded) ?: downloaded
-                val bytes = target.length()
-                val path = OrbitEngine.publishMedia(applicationContext, target)
-                if (saved.isEmpty()) firstName = target.name
-                saved += path
-                totalBytes += bytes
             }
-            job.stage = ""
+            if (total > 1) job.stage = "0 of $total photos"
+            updateForegroundNotification(force = true)
+            try {
+                val waiting = cleanUrls.mapIndexed { index, imgUrl ->
+                    pool.submit(java.util.concurrent.Callable {
+                        withRetry(job) {
+                            downloadOneImage(imgUrl, dir, prefix, job.id, index, total, { isActive(job) && !stop.get() }) { n, expected, written ->
+                                bytesIn.addAndGet(n.toLong())
+                                if (expected > 0) part.set(index, (written * 1000 / expected).toInt().coerceIn(0, 1000))
+                                paint()
+                            }
+                        }
+                    })
+                }
+                for ((index, task) in waiting.withIndex()) {
+                    val downloaded = try {
+                        task.get()
+                    } catch (e: java.util.concurrent.ExecutionException) {
+                        val cause = e.cause as? Exception ?: IOException("A photo could not be saved.")
+                        // Cancelled, or the connection is gone: stop here. A single broken photo doesn't lose the others.
+                        if (!isActive(job) || cause is CancellationException || (isTransient(cause) && !networkUp())) throw cause
+                        Log.w(TAG, "Photo ${index + 1} of $total failed", cause)
+                        if (failure == null) failure = cause
+                        part.set(index, 1000)
+                        continue
+                    }
+                    // WebP / AVIF / HEIC → JPEG, so the photo opens on every phone, PC and app.
+                    val target = MediaTools.photoToJpeg(downloaded) ?: downloaded
+                    val bytes = target.length()
+                    val path = OrbitEngine.publishMedia(applicationContext, target)
+                    if (saved.isEmpty()) firstName = target.name
+                    saved += path
+                    sizes += bytes
+                    totalBytes += bytes
+                    part.set(index, 1000)
+                    if (total > 1) job.stage = "${saved.size} of $total photos"
+                    paint()
+                }
+            } finally {
+                stop.set(true)
+                pool.shutdownNow()
+                pool.awaitTermination(5, TimeUnit.SECONDS)   // nothing may still be writing when a failed job's files are removed
+            }
+            if (saved.isEmpty()) throw failure ?: IOException("No photo found at that link.")
+            val count = saved.size
+            job.stage = when { count < total -> "$count of $total photos saved"; count > 1 -> "$count photos saved"; else -> "" }
+            job.speed = ""
             job.file = saved.first()
             job.size = totalBytes
             job.percent = 100.0
-            job.state = "done"
-            OrbitEngine.addHistoryItem(
-                context = applicationContext, id = job.id,
-                title = if (total > 1) "${job.title} ($total Photos)" else job.title,
-                site = job.site, thumb = job.thumb, quality = "photo",
-                file = saved.first(), size = totalBytes, files = saved, url = job.url
-            )
-            runCatching {
-                showCompletedNotification(job.also { it.stage = if (total > 1) "$total photos saved" else "" }, saved.first(), firstName)
+            // Every photo of a post is its own library item ("id", "id_2", "id_3"…), so all of them can be seen,
+            // shared, hidden and deleted one by one. Added last to first: the first photo ends up on top.
+            for (i in saved.indices.reversed()) {
+                OrbitEngine.addHistoryItem(
+                    context = applicationContext, id = OrbitEngine.photoId(job.id, i), title = job.title,
+                    site = job.site, thumb = if (i == 0) job.thumb else "", quality = "photo",
+                    file = saved[i], size = sizes[i], url = job.url
+                )
             }
+            job.state = "done"   // only now: the buttons that appear need the library entries
+            runCatching { showCompletedNotification(job, saved.first(), firstName, saved) }
         } catch (e: Exception) {
             saved.forEach { runCatching { OrbitEngine.deleteStoredMedia(this, it) } }
             throw e
@@ -1030,7 +1167,8 @@ class DownloadService : Service() {
     }
 
     private fun downloadOneImage(
-        imgUrl: String, dir: File, prefix: String, jobId: String, index: Int, total: Int, stillActive: () -> Boolean
+        imgUrl: String, dir: File, prefix: String, jobId: String, index: Int, total: Int, stillActive: () -> Boolean,
+        onBytes: (chunk: Int, expected: Long, written: Long) -> Unit
     ): File {
         val conn = openConnection(imgUrl, isVideo = false)
         try {
@@ -1056,7 +1194,7 @@ class DownloadService : Service() {
             val name = if (total > 1) "$prefix (${index + 1} of $total) [$jobId].$ext" else "$prefix [$jobId].$ext"
             val target = File(dir, name)
             val expected = conn.contentLengthLong
-            val buffer = ByteArray(16384)
+            val buffer = ByteArray(65536)
             var written = 0L
             try {
                 conn.inputStream.use { input ->
@@ -1067,6 +1205,7 @@ class DownloadService : Service() {
                             if (!stillActive()) throw CancellationException("cancelled")
                             out.write(buffer, 0, n)
                             written += n
+                            onBytes(n, expected, written)
                         }
                     }
                 }
@@ -1098,7 +1237,7 @@ class DownloadService : Service() {
         val base = baseName(job)
         val part = File(dir, "$base.orbitpart")
         var ext = "mp4"
-        val startedAt = System.currentTimeMillis()
+        val meter = SpeedMeter()
         var lastUi = 0L
 
         withRetry(job) {
@@ -1124,8 +1263,8 @@ class DownloadService : Service() {
                 val remaining = conn.contentLengthLong
                 val total = if (remaining > 0) (if (resuming) have + remaining else remaining) else -1L
                 var downloaded = if (resuming) have else 0L
-                val sessionStart = downloaded
-                val buffer = ByteArray(65536)
+                meter.sample(downloaded, System.currentTimeMillis())
+                val buffer = ByteArray(262144)
 
                 conn.inputStream.use { input ->
                     FileOutputStream(part, resuming).use { out ->
@@ -1139,8 +1278,9 @@ class DownloadService : Service() {
                             if (now - lastUi > 500) {
                                 lastUi = now
                                 if (total > 0) job.percent = (downloaded.toDouble() / total * 100.0).coerceIn(0.0, 99.0)
-                                val perSec = (downloaded - sessionStart) / ((now - startedAt) / 1000.0).coerceAtLeast(0.3)
-                                job.speed = formatSpeed(perSec)
+                                if (job.stage == "Resuming…") job.stage = ""   // moving again: show the numbers
+                                val perSec = meter.sample(downloaded, now)
+                                if (perSec > 0) job.speed = formatSpeed(perSec)
                                 if (total > 0 && perSec > 0) {
                                     val eta = ((total - downloaded) / perSec).toLong()
                                     job.eta = "${eta / 60}:${(eta % 60).toString().padStart(2, '0')}"
@@ -1204,9 +1344,11 @@ class DownloadService : Service() {
                 addOption("-x")
                 if (prefs.getString("audio_format", "mp3") == "m4a") {
                     // M4A keeps the site's own AAC stream untouched: original quality, no re-encoding.
-                    addOption("-f", "ba[acodec^=mp4a]/ba/b")
+                    addOption("-f", "ba[acodec^=mp4a]/ba/b[height<=480]/b")
                     addOption("--audio-format", "m4a")
                 } else {
+                    // Without a sound-only stream, a small video carries the same sound: no need to fetch it in 4K.
+                    addOption("-f", "ba/b[height<=480]/b")
                     addOption("--audio-format", "mp3")
                     addOption("--audio-quality", "0")
                 }
@@ -1229,17 +1371,21 @@ class DownloadService : Service() {
         }
 
         var lastPct = -1
-        withRetry(job, tries = 3) {
-            YoutubeDL.getInstance().execute(req, job.id) { progress, etaSeconds, line ->
+        val known = OrbitEngine.ytClient?.takeIf { OrbitEngine.isYouTube(downloadUrl) }
+        if (known != null) OrbitEngine.useClient(req, known)
+        val attempt = { withRetry(job, tries = 3) { OrbitEngine.withYtDlp {
+            val whole = YtProgress()
+            YoutubeDL.getInstance().execute(req, job.id) { _, etaSeconds, line ->
                 if (!isActive(job)) return@execute
-                val p = progress.toInt().coerceIn(0, 100)
-                if (progress >= 0) job.percent = progress.toDouble().coerceIn(0.0, 100.0)
+                line.lineSequence().forEach { whole.line(it) }
+                job.percent = whole.percent
+                val p = whole.percent.toInt()
                 if (etaSeconds >= 0) job.eta = "${etaSeconds / 60}:${(etaSeconds % 60).toString().padStart(2, '0')}"
                 if (line.isNotBlank()) {
                     speedRegex.find(line)?.groupValues?.getOrNull(1)?.let { job.speed = it }
                     if (line.contains("[Merger]") || line.contains("[ExtractAudio]") || line.contains("[Fixup") || line.contains("[VideoRemuxer]")) {
                         job.state = "processing"
-                        job.stage = "Merging video and audio…"
+                        job.stage = "Finishing…"
                     } else if (job.state == "processing") {
                         job.state = "downloading"
                     }
@@ -1249,6 +1395,35 @@ class DownloadService : Service() {
                     lastPct = p
                     updateForegroundNotification()
                 }
+            }
+        } } }
+        try {
+            attempt()
+        } catch (e: Exception) {
+            if (!isActive(job)) throw e
+            if (OrbitEngine.isBotCheck(e)) {
+                var last: Exception = e
+                val passed = OrbitEngine.ytClients.filter { it != known }.any { clients ->
+                    if (!isActive(job)) throw CancellationException("cancelled")
+                    job.stage = "Trying another way…"
+                    updateForegroundNotification(force = true)
+                    OrbitEngine.useClient(req, clients)
+                    try { attempt(); OrbitEngine.ytClient = clients; true } catch (again: Exception) {
+                        if (!isActive(job)) throw again
+                        Log.i(TAG, "YouTube client $clients refused: ${again.message?.takeLast(200)}")
+                        last = again
+                        false
+                    }
+                }
+                if (!passed) throw if (OrbitEngine.isBotCheck(last)) last else e
+            } else {
+            if (!mayBeOldYtDlp(e)) throw e
+            // The site probably changed: fetch the newest yt-dlp and try once more before telling the user it failed.
+            job.stage = "Updating downloader…"
+            updateForegroundNotification(force = true)
+            if (!OrbitEngine.updateYtDlpAfterFailure(applicationContext)) throw e
+            job.stage = "Starting…"
+            attempt()
             }
         }
         if (!isActive(job)) throw CancellationException("cancelled")
@@ -1283,11 +1458,11 @@ class DownloadService : Service() {
                 // file H.264 with the phone's hardware encoder (up to 1080p, portrait too); 4K and above stay as they are and are converted
                 // only when shared.
                 job.state = "processing"
-                job.stage = "Making it play on every phone…"
+                job.stage = "Optimizing…"
                 updateForegroundNotification(force = true)
                 val conv = File(file.parentFile, "${file.nameWithoutExtension}.conv.mp4")
                 val ok = MediaTools.convert(this, file, conv, p, MediaTools.Preset.SHARE,
-                    onProgress = { pct -> job.stage = "Making it play on every phone · ${pct.toInt()}%"; updateForegroundNotification() },
+                    onProgress = { pct -> job.stage = "Optimizing · ${pct.toInt()}%"; updateForegroundNotification() },
                     isCancelled = { !isActive(job) })
                 if (!isActive(job)) { conv.delete(); throw CancellationException("cancelled") }
                 if (ok) {
@@ -1305,7 +1480,7 @@ class DownloadService : Service() {
                 // Opus, Vorbis, HE-AAC or surround sound: re-encode only the sound to plain stereo AAC, copying the
                 // picture as is, so the file keeps its sound for iPhone users and in every chat app.
                 job.state = "processing"
-                job.stage = "Fixing sound for sharing…"
+                job.stage = "Fixing sound…"
                 updateForegroundNotification(force = true)
                 val fixed = File(file.parentFile, "${file.nameWithoutExtension}.aac.mp4")
                 if (MediaTools.audioToAac(this, file, fixed)) {
@@ -1324,13 +1499,13 @@ class DownloadService : Service() {
         job.file = savedPath
         job.size = size
         job.percent = 100.0
-        job.stage = "" // drop "Merging video and audio…" / "Fixing sound…" once the file is saved
-        job.state = "done"
+        job.stage = "" // drop "Finishing…" / "Fixing sound…" once the file is saved
         OrbitEngine.addHistoryItem(
             context = applicationContext, id = job.id, title = job.title, site = job.site, thumb = job.thumb,
             quality = job.quality, file = savedPath, size = size, url = job.url,
             height = probe?.height ?: 0, codec = probe?.codecLabel.orEmpty(), shareReady = probe?.shareReady ?: isAudio
         )
+        job.state = "done"   // only now: the buttons that appear need the library entry
         cleanupJobFiles(job.id)
         runCatching { showCompletedNotification(job, savedPath, file.name) }
     }

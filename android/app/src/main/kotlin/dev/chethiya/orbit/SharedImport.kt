@@ -52,7 +52,7 @@ object SharedImport {
     }
 
     /** Copies the files on a background thread and shows a short message when done. */
-    fun importAsync(context: Context, uris: List<Uri>, source: String) {
+    fun importAsync(context: Context, uris: List<Uri>, source: String, done: () -> Unit) {
         val app = context.applicationContext
         val main = Handler(Looper.getMainLooper())
         Thread {
@@ -67,7 +67,7 @@ object SharedImport {
                 saved == 1 -> "Orbit: saved to your library"
                 else -> "Orbit: saved $saved files to your library"
             }
-            main.post { Toast.makeText(app, msg, Toast.LENGTH_SHORT).show() }
+            main.post { Toast.makeText(app, msg, Toast.LENGTH_SHORT).show(); done() }
         }.start()
     }
 

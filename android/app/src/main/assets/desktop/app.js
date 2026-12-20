@@ -54,6 +54,22 @@ const icoHtml = (site, url, thumb) => `<span class="ico" role="img" aria-label="
 const fmtTime = s => { if (!s) return ""; const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = Math.floor(s % 60); return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
 const fmtSize = b => !b ? "" : b > 1e9 ? (b / 1e9).toFixed(2) + " GB" : b > 1e6 ? (b / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(b / 1e3)) + " KB";
 const QLABEL = { best: "Best", 2160: "4K", 1440: "1440p", 1080: "1080p", 720: "720p", 480: "480p", audio: "MP3" };
+/* Short names for popups, cards and notices: captions full of #tags become a few words. Same rules as ShortText.kt;
+   the full title stays in the library and in Details. */
+const TAG_RE = /(?<![\p{L}\p{N}&])#(?=[\p{N}_]*\p{L})[\p{L}\p{M}\p{N}_]+/gu;
+function shortTitle(raw, max = 36, fallback = "Download") {
+  const tidy = s => s.replace(/\s+/g, " ").replace(/^[\s\-–—|·,:;.…]+|[\s\-–—|·,:;.…]+$/g, "");
+  const clip = s => {
+    const ch = [...s]; if (ch.length <= max) return s;
+    const cut = ch.slice(0, max - 1).join(""), sp = cut.lastIndexOf(" ");
+    return tidy(sp >= cut.length * 0.6 ? cut.slice(0, sp) : cut) + "…";
+  };
+  const base = String(raw || "").replace(/\s*\(\d+ Photos\)$/, "").replace(/https?:\/\/\S+/g, " ");
+  const words = tidy(base.replace(TAG_RE, " ").replace(/(?<![\p{L}\p{N}])@[\p{L}\p{N}_.]+/gu, " "));
+  if (/[\p{L}\p{N}]/u.test(words)) return clip(words);
+  const tags = (base.match(TAG_RE) || []).slice(0, 2).map(t => t.slice(1)).join(" ");
+  return clip(tags || tidy(base) || fallback);
+}
 const baseName = p => String(p || "").split(/[\\/]/).filter(Boolean).pop() || "";
 async function api(path, body, method) {
   if (window.OrbitAndroid && typeof window.OrbitAndroid.callApi === "function") {
@@ -81,6 +97,13 @@ let toastT, toastQ = [], toastBusy = false;
 function toast(msg, opts = {}) {
   const last = toastQ[toastQ.length - 1];
   if (last && last.msg === msg) return;                       // the same message twice in a row says nothing new
+  // Several downloads finishing together become one popup instead of a queue of them.
+  if (opts.group && last && last.group === opts.group) {
+    last.count = (last.count || 1) + 1;
+    last.msg = `${last.count} downloads saved`; last.sub = "";
+    last.thumb = opts.thumb; last.action = "View"; last.onAction = () => show("notices");
+    return;
+  }
   toastQ.push({ msg, ...opts });
   if (toastQ.length > 3) toastQ.splice(0, toastQ.length - 3);
   if (!toastBusy) nextToast();
@@ -89,8 +112,11 @@ function nextToast() {
   const t = $("#toast"), item = toastQ.shift();
   if (!item) { toastBusy = false; return; }
   toastBusy = true;
-  t.innerHTML = `<span class="sb-msg"></span>${item.action ? `<button type="button" class="sb-act"></button>` : ""}`;
+  const rich = item.sub !== undefined;
+  t.innerHTML = `${rich ? `<span class="sb-pic">${item.thumb ? `<img class="t-img in" alt="" src="${esc(item.thumb)}" data-remote="${esc(item.remote || "")}">` : icoHtml(item.site, item.url)}<i class="${item.kind === "error" ? "error" : "done"}"><svg viewBox="0 0 24 24">${N_ICON[item.kind === "error" ? "error" : "done"]}</svg></i></span>` : ""}<span class="sb-copy"><b class="sb-msg"></b>${item.sub ? `<small class="sb-sub"></small>` : ""}</span>${item.action ? `<button type="button" class="sb-act"></button>` : ""}`;
   t.querySelector(".sb-msg").textContent = item.msg;
+  if (item.sub) t.querySelector(".sb-sub").textContent = item.sub;
+  t.classList.toggle("rich", rich);
   if (item.action) {
     const b = t.querySelector(".sb-act");
     b.textContent = item.action;
@@ -112,10 +138,10 @@ function hideToast() {
   const t = document.getElementById("toast"); if (!t) return;
   let x0 = null, dx = 0;
   t.addEventListener("pointerdown", e => { if (e.target.closest(".sb-act")) return; x0 = e.clientX; dx = 0; t.style.transition = "none"; clearTimeout(toastT); });
-  t.addEventListener("pointermove", e => { if (x0 === null) return; dx = e.clientX - x0; t.style.transform = `translate(calc(-50% + ${dx}px), 0)`; t.style.opacity = String(Math.max(0, 1 - Math.abs(dx) / 220)); });
+  t.addEventListener("pointermove", e => { if (x0 === null) return; dx = e.clientX - x0; t.style.transform = `translateX(${dx}px)`; t.style.opacity = String(Math.max(0, 1 - Math.abs(dx) / 220)); });
   const end = () => {
     if (x0 === null) return; x0 = null; t.style.transition = "";
-    if (Math.abs(dx) > 80) { t.style.transform = `translate(calc(-50% + ${dx > 0 ? 400 : -400}px), 0)`; t.style.opacity = "0"; setTimeout(() => { t.classList.remove("on"); t.style.transform = ""; t.style.opacity = ""; nextToast(); }, 200); }
+    if (Math.abs(dx) > 80) { t.style.transform = `translateX(${dx > 0 ? "110%" : "-110%"})`; t.style.opacity = "0"; setTimeout(() => { t.classList.remove("on"); t.style.transform = ""; t.style.opacity = ""; nextToast(); }, 200); }
     else { t.style.transform = ""; t.style.opacity = ""; toastT = setTimeout(hideToast, 2000); }
   };
   t.addEventListener("pointerup", end); t.addEventListener("pointercancel", end);
@@ -382,6 +408,8 @@ async function fetchInfo(e) {
     $("#preview").hidden = false;
     if (!calmMotionNow()) $("#preview").animate([{ opacity: 0, transform: "translateY(18px) scale(.985)" }, { opacity: 1, transform: "none" }], { duration: 380, easing: "cubic-bezier(.2,0,0,1)" });
     stagger(document.querySelector("#preview .p-body"));
+    // Bring the Download button above the dock, so the next tap is right there.
+    setTimeout(() => { const over = $("#dl").getBoundingClientRect().bottom - (innerHeight - 120); if (over > 0) mainEl.scrollBy({ top: over, behavior: calmMotionNow() ? "auto" : "smooth" }); }, 120);
 
     // Automatic download if enabled in Settings
     // A post with several photos waits, so you can choose which ones to keep.
@@ -501,7 +529,7 @@ async function startPreviewDownload(sharePkg) {
     });
     if (sharePkg !== null && started && started.id) shareWhenSaved(started.id, sharePkg);
     else toast("Added to queue");
-    info = null; $("#preview").hidden = true; urlEl.value = ""; urlEl.focus();
+    info = null; $("#preview").hidden = true; urlEl.value = ""; urlEl.blur();   // no keyboard over the progress
     poll();
   } catch (err) { showError(err.message); }
   finally { $("#dl").disabled = false; }
@@ -513,22 +541,24 @@ let noticesChanged = false;
 function actions(j) {
   const b = (act, label, ic, cls = "") => `<button class="iconbtn ${cls}" data-act="${act}" title="${label || "Remove"}" aria-label="${label || "Remove"}">${svg(ic)}${label ? `<span>${label}</span>` : ""}</button>`;
   const canPause = j.state === "downloading" && !j.isImage && j.quality !== "convert";
-  if (j.state === "paused") return b("resume", "Resume", I.play, "primary sq") + b("cancel", "Cancel", I.x, "danger sq");
-  if (ACTIVE.includes(j.state)) return (canPause ? b("pause", "Pause", "M9 5v14M15 5v14", "sq") : "") + b("cancel", "Cancel", I.x, "danger sq");
+  // top: round buttons beside the title · row: full-width buttons under it, once there is something to do with the file
+  if (j.state === "paused") return { top: b("resume", "Resume", I.play, "primary sq") + b("cancel", "Cancel", I.x, "danger sq"), row: "" };
+  if (ACTIVE.includes(j.state)) return { top: (canPause ? b("pause", "Pause", "M9 5v14M15 5v14", "sq") : "") + b("cancel", "Cancel", I.x, "danger sq"), row: "" };
+  const top = b("dismiss", "", I.x, "sq plain");
   const isImg = j.isImage || j.quality === "image" || j.quality === "photo";
-  if (j.state === "done" && j.quality === "convert" && !j.file) return b("dismiss", "", I.x, "sq");   // e.g. "fix sound in old downloads": nothing to open
-  if (j.state === "done") return b("open", isImg ? "Open" : "Play", I.play, "primary") + b("share", "Share", I.share) + (j.url ? b("more", "More", "M12 5v.01M12 12v.01M12 19v.01", "sq") : "") + b("dismiss", "", I.x, "sq");
-  if (j.quality === "convert") return b("dismiss", "", I.x, "sq");
-  return b("retry", "Retry", I.retry, "primary") + (j.url ? b("copy", "Copy link", "M9 9h11v11H9zM5 15V4h11", "sq") : "") + b("dismiss", "", I.x, "sq");
+  if (j.state === "done" && j.quality === "convert" && !j.file) return { top, row: "" };   // e.g. "fix sound in old downloads": nothing to open
+  if (j.state === "done") return { top, row: b("open", isImg ? "Open" : "Play", isImg ? "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM3.5 17.5l5-5 4 4 3-3 5 5M15.5 9v.01" : I.play, "primary") + b("share", "Share", I.share) + (j.url ? b("more", "More", "M12 5v.01M12 12v.01M12 19v.01", "sq dots") : "") };
+  if (j.quality === "convert" || j.quality === "share") return { top, row: "" };
+  return { top, row: b("retry", "Try again", I.retry, "primary") + (j.url ? b("copy", "Copy link", "M9 9h11v11H9zM5 15V4h11") : "") };
 }
 function queueSub(j, isImg) {
   const pct = Math.round(j.percent || 0);
   if (j.state === "paused") return `${j.stage || "Paused"}  ·  ${pct}%`;
   if (j.state === "queued") return j.stage || "Waiting to start…";
-  if (j.state === "downloading") return j.stage || `${pct}%  ·  ${j.speed || (isImg ? "saving" : "starting")}${j.eta ? "  ·  ETA " + j.eta : ""}`;
+  if (j.state === "downloading") return j.stage ? j.stage + (isImg && j.speed ? "  ·  " + j.speed : "") : `${pct}%  ·  ${j.speed || (isImg ? "saving" : "starting")}${j.eta && j.eta !== "0:00" ? "  ·  " + j.eta + " left" : ""}`;
   if (j.state === "processing") return j.stage || "Merging and finishing…";
   if (j.state === "done" && j.quality === "convert" && !j.file) return j.stage || "Done";
-  if (j.state === "done") return ["Saved", j.size > 0 ? fmtSize(j.size) : "", j.stage || ""].filter(Boolean).join("  ·  ");
+  if (j.state === "done") return [j.stage || "Saved", j.size > 0 ? fmtSize(j.size) : ""].filter(Boolean).join("  ·  ");
   if (j.state === "cancelled") return "Cancelled";
   return j.error || "Failed";
 }
@@ -546,7 +576,7 @@ function renderQueue(list) {
     let li = rows.get(j.id);
     if (!li) {
       li = document.createElement("li"); li.dataset.id = j.id;
-      li.innerHTML = `${icoHtml(j.site, j.url, j.thumb)}<div class="q-main"><p class="q-title"></p><p class="q-sub mono"></p><div class="bar"><i></i></div></div><div class="q-act"></div>`;
+      li.innerHTML = `${icoHtml(j.site, j.url, j.thumb)}<div class="q-main"><p class="q-title"></p><p class="q-sub mono"></p><div class="bar"><i></i></div></div><div class="q-act"></div><div class="q-row" hidden></div>`;
       rows.set(j.id, li);
     }
     li.className = "q " + j.state;
@@ -554,16 +584,15 @@ function renderQueue(list) {
     li.querySelector(".ico").setAttribute("aria-label", j.site || "Media");
     const isConvert = j.quality === "convert";
     const placeholder = !j.title || j.title === "Downloading…";
-    const shownTitle = placeholder && (j.state === "error" || j.state === "cancelled") ? "Download failed" : (j.title || "Downloading…");
+    const shownTitle = placeholder && (j.state === "error" || j.state === "cancelled") ? "Download failed" : placeholder ? "Reading link…" : shortTitle(j.title, 44, (j.site || "") + " download");
     const prefix = isConvert && !(j.state === "done" && !j.file) ? "Converting · " : j.quality === "share" ? "Sharing · " : "";
     li.querySelector(".q-title").textContent = prefix + shownTitle;
     const isImg = j.isImage || j.quality === "image" || j.quality === "photo";
     li.querySelector(".q-sub").textContent = queueSub(j, isImg);
     li.querySelector(".bar i").style.width = (j.state === "queued" ? 0 : j.percent) + "%";
     const act = li.querySelector(".q-act");
-    if (act.dataset.state !== j.state) { act.innerHTML = actions(j); act.dataset.state = j.state; }
+    if (act.dataset.state !== j.state) { const a = actions(j), row = li.querySelector(".q-row"); act.innerHTML = a.top; row.innerHTML = a.row; row.hidden = !a.row; act.dataset.state = j.state; }
     if (ul.children[i] !== li) ul.insertBefore(li, ul.children[i] || null);
-    const tap = act => () => { const b = li.querySelector(`[data-act="${act}"]`); if (b) b.click(); };
     // "Download and share": send it on the moment it's saved (the library id is the download id).
     if (j.state === "done" && pendingShare.has(j.id)) {
       const pkg = pendingShare.get(j.id); pendingShare.delete(j.id);
@@ -572,9 +601,10 @@ function renderQueue(list) {
     if ((j.state === "error" || j.state === "cancelled") && pendingShare.has(j.id)) pendingShare.delete(j.id);
     if (prev[j.id] && prev[j.id] !== "done" && j.state === "done" && isConvert && !j.file) toast(j.stage || "Done");
     else if (prev[j.id] && prev[j.id] !== "done" && j.state === "done" && j.quality !== "share")
-      toast((isConvert ? "Converted: " : "Saved: ") + (j.title || j.file), { action: isImg ? "Open" : "Play", onAction: tap("open") });
+      toast(isConvert ? "Copy saved" : isImg ? (j.stage || "Photo saved") : j.quality === "audio" ? "Audio saved" : "Video saved",
+        { sub: shortTitle(j.title, 32, j.site || "Orbit"), thumb: thumbUrl(j.id, 360) + "&c=1", remote: j.thumb, group: "saved", action: isImg ? "Open" : "Play", onAction: () => openInAppPlayer(j.id) });
     if (prev[j.id] && prev[j.id] !== "error" && j.state === "error")
-      toast(j.error || "A download failed", { kind: "error", action: j.url ? "Retry" : "", onAction: tap("retry") });
+      toast("Download failed", { sub: j.error || "Try the link again", thumb: j.thumb, site: j.site, url: j.url, kind: "error", action: j.url ? "Retry" : "", onAction: () => api("/api/retry/" + j.id, {}).then(poll).catch(err => toast(err.message)) });
     if (prev[j.id] && prev[j.id] !== j.state && !ACTIVE.includes(j.state)) noticesChanged = true;
     prev[j.id] = j.state;
   });
@@ -582,11 +612,11 @@ function renderQueue(list) {
   const qb = $("#qBadge"), qbOld = qb.textContent;
   qb.hidden = !active; qb.textContent = active;
   if (String(active) !== qbOld && active) bump(qb);
-  lastJobs = list; updateStatus(active);
+  lastJobs = list; updateStatus(active, list);
   if (curView === "notices") paintLiveNotices();
   if (noticesChanged) { noticesChanged = false; loadNotices().then(() => { if (curView === "notices") openNotices(); }); }
   $("#qEmpty").hidden = list.length > 0;
-  $("#clearDone").hidden = !list.some(j => !ACTIVE.includes(j.state));
+  $("#clearDone").hidden = !list.some(j => ["done", "error", "cancelled"].includes(j.state));
 }
 let polling = false;
 async function poll() {
@@ -601,17 +631,17 @@ swipeAway($("#queue"), "li.q.done, li.q.error, li.q.cancelled", li => { api("/ap
 $("#queue").addEventListener("click", async e => {
   const b = e.target.closest("[data-act]"); if (!b) return;
   triggerHaptic();
-  const id = b.closest("li").dataset.id;
+  const li = b.closest("li"), id = li.dataset.id;
+  if (li.dataset.busy) return;                       // a second tap while the first is still being handled
+  li.dataset.busy = "1";
   try {
-    const li = b.closest("li");
-    const title = li.querySelector(".q-title")?.textContent || "Media";
     const act = b.dataset.act;
     const job = lastJobs.find(x => x.id === id);
     if (act === "pause") await api("/api/pause/" + id, {});
     if (act === "resume") await api("/api/resume/" + id, {});
     if (act === "copy" && job) { await api("/api/copy", { text: job.url }); toast("Link copied"); }
     if (act === "more" && job) {
-      openMenu(`<div class="sheet-handle"></div><div class="m-title">${esc(job.title || "Download")}</div>${mi("again", ICO.redo, "Download again")}${mi("copy", '<path d="M9 9h11v11H9zM5 15V4h11"/>', "Copy link")}`, "sheet-menu", k => {
+      openMenu(`<div class="sheet-handle"></div><div class="m-title">${esc(shortTitle(job.title, 60))}</div>${mi("again", ICO.redo, "Download again")}${mi("copy", '<path d="M9 9h11v11H9zM5 15V4h11"/>', "Copy link")}`, "sheet-menu", k => {
         if (k === "copy") api("/api/copy", { text: job.url }).then(() => toast("Link copied"));
         if (k === "again") { urlEl.value = job.url; fetchInfo(); mainEl.scrollTop = 0; }
       });
@@ -620,14 +650,21 @@ $("#queue").addEventListener("click", async e => {
     if (act === "cancel") await api("/api/cancel/" + id, {});
     if (act === "dismiss") await api("/api/dismiss/" + id, {});
     if (act === "retry") { await api("/api/retry/" + id, {}); toast("Trying again"); }
-    if (act === "open") openInAppPlayer(id, title, "video");
-    if (act === "share") { await shareChecked(id); return; }
+    if (act === "open") await openInAppPlayer(id);
+    if (act === "share") {
+      // A post with several photos is sent as a whole.
+      const all = (await refreshHistory()).filter(x => x.id === id || x.id.startsWith(id + "_")).map(x => x.id);
+      if (all.length > 1) await api("/api/share-many", { ids: all }); else await shareChecked(id);
+      return;
+    }
   } catch (err) { toast(err.message || "That file isn't there any more"); }
-  poll();
+  finally { delete li.dataset.busy; }
+  poll(); setTimeout(poll, 350);                     // pausing and cancelling happen in the download service, a moment later
 });
 $("#clearDone").onclick = async () => {
   triggerHaptic();
-  for (const [id, li] of rows) if (!li.classList.contains("downloading") && !li.classList.contains("processing") && !li.classList.contains("paused")) await api("/api/dismiss/" + id, {});
+  // Only what has ended; downloads still waiting for their turn stay.
+  await Promise.all(lastJobs.filter(j => ["done", "error", "cancelled"].includes(j.state)).map(j => api("/api/dismiss/" + j.id, {}).catch(() => {})));
   poll();
 };
 
@@ -1443,9 +1480,11 @@ $("#rowQuality").onclick = () => {
 $("#btnAdd").onclick = () => { show("download"); setTimeout(() => urlEl.focus(), 80); };
 $("#statusChip").onclick = () => show("download");
 let lastJobs = [], updateReady = false, lastActive = 0, itemCount = 0, chipText = "";
-function updateStatus(active) {
+function updateStatus(active, list = lastJobs) {
   lastActive = active;
-  const text = active ? `Downloading ${active}` : `${itemCount.toLocaleString("en-US")} item${itemCount === 1 ? "" : "s"}`;
+  const run = list.filter(j => ACTIVE.includes(j.state));
+  const pct = run.length ? Math.round(run.reduce((s, j) => s + (j.state === "queued" ? 0 : j.percent || 0), 0) / run.length) : 0;
+  const text = active ? `${active > 1 ? active + " downloads" : "Downloading"}${pct ? ` · ${pct}%` : ""}` : `${itemCount.toLocaleString("en-US")} item${itemCount === 1 ? "" : "s"}`;
   if (text === chipText) return;
   chipText = text;
   $("#scText").textContent = text;
@@ -1493,7 +1532,7 @@ function paintLiveNotices() {
   if (!active.length) { box.innerHTML = ""; return; }
   box.innerHTML = `<h4 class="n-sec">Downloading</h4>` + active.map(j => {
     const pct = j.state === "queued" ? 0 : Math.round(j.percent || 0);
-    return `<div class="n-card live" data-open="download">${noticeThumb("", j.thumb, "live")}<span class="n-copy"><b>${esc(j.title || "Download")}</b><small>${esc(queueSub(j, j.isImage || j.quality === "image"))}</small><span class="n-bar"><i style="width:${pct}%"></i></span></span></div>`;
+    return `<div class="n-card live" data-open="download">${noticeThumb("", j.thumb, "live")}<span class="n-copy"><b>${esc(!j.title || j.title === "Downloading…" ? "Reading link…" : shortTitle(j.title, 44))}</b><small>${esc(queueSub(j, j.isImage || j.quality === "image"))}</small><span class="n-bar"><i style="width:${pct}%"></i></span></span></div>`;
   }).join("");
 }
 /* ---------------- motion helpers ---------------- */
@@ -1553,7 +1592,7 @@ function paintNotices() {
     const g = noticeGroup(n.t);
     if (g !== group) { group = g; html += `<h4 class="n-sec">${g}</h4>`; }
     const acts = n.state === "error" && n.url ? `<span class="n-acts"><span class="n-act" data-na="retry">Try again</span><span class="n-act" data-na="copy">Copy link</span></span>` : "";
-    html += `<div role="button" tabindex="0" class="n-card ${n.state}" data-i="${i}">${noticeThumb(n.id, n.thumb, n.state)}<span class="n-copy"><b>${esc(n.title)}</b><small>${esc(n.body)}</small>${acts}</span><span class="n-time">${esc(agoText(n.t))}${n.read ? "" : '<i class="n-dot"></i>'}</span></div>`;
+    html += `<div role="button" tabindex="0" class="n-card ${n.state}" data-i="${i}">${noticeThumb(n.id, n.thumb, n.state)}<span class="n-copy"><b>${esc(shortTitle(n.title, 44))}</b><small>${esc(n.body)}</small>${acts}</span><span class="n-time">${esc(agoText(n.t))}${n.read ? "" : '<i class="n-dot"></i>'}</span></div>`;
   });
   $("#nList").innerHTML = html;
   $("#nClear").hidden = !notices.length;
@@ -1963,6 +2002,7 @@ let vList = [], vIdx = 0, vCur = null;
 const vS = { playing: false, pos: 0, dur: 0, rate: 1, t0: 0, muted: false, scrub: false, scrubMs: 0 };
 const setIco = (id, path) => { const el = $(id); if (el) el.innerHTML = path; };
 const PAUSE_P = '<path d="M7 5h4v14H7zM13 5h4v14h-4z"/>', PLAY_P = '<path d="M8 5l11 7-11 7z"/>';
+const REPLAY_P = '<path d="M12 5V1L7 6l5 5V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z"/>';
 const VOL_P = '<path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4zM14 3.23v2.06a7 7 0 0 1 0 13.42v2.06a9 9 0 0 0 0-17.54z"/>';
 const MUTE_P = '<path d="M3 9v6h4l5 5V4L7 9H3zm13 .4l-1.4 1.4 2.1 2.1-2.1 2.1 1.4 1.4 2.1-2.1 2.1 2.1 1.4-1.4-2.1-2.1 2.1-2.1-1.4-1.4-2.1 2.1z"/>';
 
@@ -1981,6 +2021,31 @@ function setNeighbour(sel, e) {
   else { img.removeAttribute("data-id"); img.style.visibility = "hidden"; }
 }
 let vGen = 0, uiTouched = false, uiTimer = 0;
+/* Controls stay while you use them and slip away after three seconds of watching. Audio, paused and edited items keep them. */
+function keepUi() {
+  clearTimeout(uiTimer);
+  uiTimer = setTimeout(() => {
+    if (viewer.hidden || !vCur || kindOf(vCur) !== "video") return;
+    if (!vS.playing || vS.scrub || viewer.classList.contains("editing") || !menuBackdrop.hidden || !$("#sheet").hidden) return keepUi();
+    viewer.classList.add("hide-ui"); $("#vVolPop").classList.remove("on");
+  }, 3000);
+}
+let vLoop = false; try { vLoop = localStorage.getItem("orbit_loop") === "1"; } catch {}
+let vRate = 1, vWide = false, vLand = false;
+const rateText = r => String(r).replace(/^0\./, ".") + "×";
+function setRate(r, quiet) {
+  vRate = r; vS.pos = curMs(); vS.t0 = performance.now(); vS.rate = r;
+  if (Native) Native.playerRate(r);
+  $("#vSpeed").textContent = rateText(r); $("#vSpeed").classList.toggle("on", r !== 1);
+  if (!quiet) keepUi();
+}
+function setLand(on) {
+  vLand = on; if (Native && Native.playerLandscape) Native.playerLandscape(on);
+  $("#vRotate").classList.toggle("on", on);
+}
+function openSpeedMenu() {
+  openMenu(`<div class="sheet-handle"></div><div class="m-title">Playback speed</div>${[0.5, 1, 1.25, 1.5, 2].map(s => `<button type="button" class="m-item ${vRate === s ? "cur" : ""}" data-k="${s}">${s === 1 ? "Normal" : s + "×"}</button>`).join("")}`, "sheet-menu", k => setRate(+k));
+}
 /* Moving to another item never shows a blank or the old video:
    the next picture is decoded first, the old video surface is removed, and only then does anything change on screen. */
 function showItem(i, o) {
@@ -2022,11 +2087,14 @@ function showItem(i, o) {
         requestAnimationFrame(() => { if (gen === vGen) vPoster.hidden = true; });
       }).catch(() => { if (gen === vGen && !vPoster.naturalWidth) $("#vErr").hidden = false; });
     } else {
-      Object.assign(vS, { playing: true, pos: 0, dur: (e.dur || 0) * 1000, rate: 1, t0: performance.now(), scrub: false });
+      Object.assign(vS, { playing: true, want: true, pos: 0, dur: (e.dur || 0) * 1000, rate: 1, t0: performance.now(), scrub: false });
+      vRate = 1; $("#vSpeed").textContent = "1×"; $("#vSpeed").classList.remove("on");
+      $("#vLoop").classList.toggle("on", vLoop); $("#vRotate").hidden = !vLand; $("#vSpin").hidden = true;
+      keepUi();
       setIco("#vPlayIco", PAUSE_P); setIco("#vVolIco", vS.muted ? MUTE_P : VOL_P);
       paintSeek(true);
       const start = () => { if (Native && gen === vGen) {
-        Native.playerOpen(e.id, k === "audio"); if (vS.muted) Native.playerMuted(true); syncPlayerRect();
+        Native.playerOpen(e.id, k === "audio"); if (vS.muted) Native.playerMuted(true); if (Native.playerLoop) Native.playerLoop(vLoop); syncPlayerRect();
         const saved = posMap[e.id];
         if (saved > 5000 && (!e.dur || saved < e.dur * 1000 - 8000)) { Native.playerSeek(saved, false); vS.pos = saved; vS.t0 = performance.now(); toast("Resuming from " + longDur(saved / 1000)); }
       } };
@@ -2052,10 +2120,7 @@ function openViewer(list, idx, fromRect) {
   document.body.classList.add("viewing"); document.documentElement.classList.add("viewing");
   if (Native) Native.viewerOpen(true);
   uiTouched = false; clearTimeout(uiTimer);
-  if (kindOf(list[idx]) === "video") {         // video opens immersive, as in Google Photos; the bars come back on their own
-    viewer.classList.add("hide-ui");
-    uiTimer = setTimeout(() => { if (!uiTouched) viewer.classList.remove("hide-ui"); }, 2600);
-  }
+  if (kindOf(list[idx]) !== "photo") keepUi();
   const lowCell = fromRect ? gridEl.querySelector(`.cell[data-id="${CSS.escape(list[idx].id)}"]`) : null;
   showItem(idx, { delayNative: !!fromRect, low: lowCell && lowCell._src ? lowCell._src : "" });
   if (fromRect) {
@@ -2073,6 +2138,7 @@ function closeViewer() {
   if (viewer.hidden || viewer.classList.contains("closing")) return false;
   backGestureCommit();
   triggerHaptic();
+  clearTimeout(uiTimer); vLand = false;
   if (Native) Native.playerClose();
   const e = vCur;
   let rect = null;
@@ -2118,17 +2184,17 @@ $("#vFav").onclick = () => {
 /* ----- native player events and the seek bar ----- */
 window.orbitPlayerEvent = ev => {
   if (viewer.hidden) return;
-  if (ev.ev === "first") { const g = vGen; requestAnimationFrame(() => requestAnimationFrame(() => { if (g === vGen && vCur && kindOf(vCur) !== "photo") vPoster.hidden = true; })); return; }
+  if (ev.ev === "first") { vWide = ev.w > ev.h; $("#vRotate").hidden = !vWide && !vLand; $("#vRotate").classList.toggle("on", vLand); const g = vGen; requestAnimationFrame(() => requestAnimationFrame(() => { if (g === vGen && vCur && kindOf(vCur) !== "photo") vPoster.hidden = true; })); return; }
   if (ev.ev === "error") { vPoster.hidden = false; $("#vErr").hidden = false; return; }
   if (ev.ev === "state") {
-    vS.playing = ev.playing; vS.pos = ev.pos;
+    vS.playing = ev.playing; vS.want = ev.want; vS.pos = ev.pos;
     if (vCur && ev.dur > 60000 && kindOf(vCur) !== "photo") {
       if (ev.ended) savePos(vCur.id, null);
       else if (ev.pos > 5000 && performance.now() - posSavedAt > 3000) { posSavedAt = performance.now(); savePos(vCur.id, ev.pos); }
     } if (ev.dur) vS.dur = ev.dur; vS.rate = ev.rate || 1; vS.t0 = performance.now();
     $("#vSpin").hidden = !ev.buffering;
-    setIco("#vPlayIco", ev.playing || ev.buffering ? PAUSE_P : PLAY_P);
-    if (ev.ended) { viewer.classList.remove("hide-ui"); setIco("#vPlayIco", PLAY_P); }
+    setIco("#vPlayIco", ev.want ? PAUSE_P : PLAY_P);
+    if (ev.ended) { viewer.classList.remove("hide-ui"); setIco("#vPlayIco", REPLAY_P); }
   }
 };
 const seekEl = $("#vSeek");
@@ -2145,6 +2211,7 @@ function paintSeek(force) {
   const rest = $("#vSeekRest");
   rest.style.left = Math.min(w, x + gap) + "px";
   $("#vSeekKnob").style.transform = `translate3d(${x - 2}px,0,0)`;
+  if (vS.scrub) { const tip = $("#vSeekTip"); tip.textContent = longDur(ms / 1000); tip.style.transform = `translate3d(${Math.max(0, Math.min(w - tip.offsetWidth, x - tip.offsetWidth / 2))}px,0,0)`; }
   const sec = Math.floor(ms / 1000);
   if (force || sec !== lastSec) { lastSec = sec; $("#vTime").textContent = `${longDur(ms / 1000)} / ${longDur(vS.dur / 1000)}`; }
 }
@@ -2158,11 +2225,21 @@ function startSeekLoop() {
   seekRaf = requestAnimationFrame(loop);
 }
 $("#vPlay").onclick = () => {
-  triggerHaptic(); if (!Native) return;
-  if (vS.playing) { Native.playerPause(); vS.pos = curMs(); vS.playing = false; setIco("#vPlayIco", PLAY_P); }
-  else { Native.playerPlay(); setIco("#vPlayIco", PAUSE_P); }
+  triggerHaptic(); if (!Native) return; keepUi();
+  if (vS.want) { Native.playerPause(); vS.pos = curMs(); vS.playing = vS.want = false; setIco("#vPlayIco", PLAY_P); }
+  else { vS.want = true; Native.playerPlay(); setIco("#vPlayIco", PAUSE_P); }
 };
 /* Tap: mute or unmute, and show the slider. The slider sets the phone's media volume, same as the volume keys. */
+$("#vBack").onclick = () => { keepUi(); skipBy(-10000); };
+$("#vFwd").onclick = () => { keepUi(); skipBy(10000); };
+$("#vSpeed").onclick = () => { triggerHaptic(); openSpeedMenu(); };
+$("#vLoop").onclick = () => {
+  triggerHaptic(); keepUi(); vLoop = !vLoop;
+  try { localStorage.setItem("orbit_loop", vLoop ? "1" : "0"); } catch {}
+  if (Native && Native.playerLoop) Native.playerLoop(vLoop);
+  $("#vLoop").classList.toggle("on", vLoop); toast(vLoop ? "Loop on" : "Loop off");
+};
+$("#vRotate").onclick = () => { triggerHaptic(); keepUi(); setLand(!vLand); };
 const volPop = $("#vVolPop"), volFill = $("#vVolFill");
 let volHide = 0, volDrag = false;
 const paintVol = () => {
@@ -2172,7 +2249,7 @@ const paintVol = () => {
 };
 const showVolPop = () => { paintVol(); volPop.classList.add("on"); clearTimeout(volHide); volHide = setTimeout(() => { if (!volDrag) volPop.classList.remove("on"); }, 2600); };
 $("#vVol").onclick = () => {
-  triggerHaptic();
+  triggerHaptic(); keepUi();
   vS.muted = !vS.muted;
   if (Native) Native.playerMuted(vS.muted);
   showVolPop();
@@ -2189,7 +2266,7 @@ const volEnd = () => { if (!volDrag) return; volDrag = false; showVolPop(); };
 volPop.addEventListener("pointerup", volEnd); volPop.addEventListener("pointercancel", volEnd);
 let lastScrubSend = 0;
 const seekMs = clientX => { const r = seekEl.getBoundingClientRect(); return Math.max(0, Math.min(1, (clientX - r.left) / r.width)) * vS.dur; };
-seekEl.addEventListener("pointerdown", e => { seekEl.setPointerCapture(e.pointerId); vS.scrub = true; vS.scrubMs = seekMs(e.clientX); seekEl.classList.add("drag"); paintSeek(true); });
+seekEl.addEventListener("pointerdown", e => { seekEl.setPointerCapture(e.pointerId); vS.scrub = true; vS.scrubMs = seekMs(e.clientX); seekEl.classList.add("drag"); viewer.classList.add("scrubbing"); paintSeek(true); });
 seekEl.addEventListener("pointermove", e => {
   if (!vS.scrub) return;
   vS.scrubMs = seekMs(e.clientX); paintSeek(true);
@@ -2200,7 +2277,7 @@ const endSeek = () => {
   if (!vS.scrub) return;
   if (Native) Native.playerSeek(vS.scrubMs, false);
   vS.pos = vS.scrubMs; vS.t0 = performance.now(); vS.scrub = false;
-  seekEl.classList.remove("drag"); paintSeek(true);
+  seekEl.classList.remove("drag"); viewer.classList.remove("scrubbing"); keepUi(); paintSeek(true);
 };
 seekEl.addEventListener("pointerup", endSeek); seekEl.addEventListener("pointercancel", endSeek);
 
@@ -2213,7 +2290,7 @@ function clampPan() {
   const r = stage.getBoundingClientRect(), mx = r.width * (zoom - 1) / 2, my = r.height * (zoom - 1) / 2;
   panX = Math.max(-mx, Math.min(mx, panX)); panY = Math.max(-my, Math.min(my, panY));
 }
-let g = null, lastTap = 0, tapTimer = null;
+let holdT = 0, g = null, lastTap = 0, tapTimer = null;
 const dist = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
 function moveTo(dx, dy) {
   if (!vPages.style.willChange) vPages.style.willChange = "transform";
@@ -2230,11 +2307,20 @@ function animateTo(dx0, dy0, dx1, dy1, done) {
   requestAnimationFrame(step);
 }
 stage.addEventListener("touchstart", e => {
-  if (e.target.closest(".v-overlay") || viewer.classList.contains("editing")) { g = null; return; }     // play, volume and the seek bar are not taps on the picture
+  if (e.target.closest(".v-overlay, .v-center button, .v-vol-pop") || viewer.classList.contains("editing")) { g = null; return; }     // play, volume and the seek bar are not taps on the picture
   if (e.touches.length === 2 && kindOf(vCur || {}) === "photo") { g = { pinch: true, d0: dist(e.touches), z0: zoom }; return; }
   if (e.touches.length !== 1) return;
   const t = e.touches[0];
   g = { x: t.clientX, y: t.clientY, px: panX, py: panY, mode: null, t: performance.now() };
+  // Press and hold a playing video: 2× speed until the finger lifts.
+  clearTimeout(holdT);
+  if (kindOf(vCur || {}) === "video" && vS.playing) holdT = setTimeout(() => {
+    if (!g || g.mode) return;
+    g.mode = "hold"; g.rate = vRate; triggerHaptic();
+    if (Native) Native.playerRate(2);
+    vS.pos = curMs(); vS.t0 = performance.now(); vS.rate = 2;
+    viewer.classList.add("fast");
+  }, 420);
 }, { passive: true });
 stage.addEventListener("touchmove", e => {
   if (!g) return;
@@ -2246,6 +2332,7 @@ stage.addEventListener("touchmove", e => {
   const t = e.touches[0], dx = t.clientX - g.x, dy = t.clientY - g.y;
   if (!g.mode) {
     if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+    clearTimeout(holdT);
     g.mode = zoom > 1 ? "pan" : Math.abs(dx) > Math.abs(dy) ? "page" : dy > 0 ? "down" : "up";
   }
   if (g.mode === "pan") { panX = g.px + dx; panY = g.py + dy; clampPan(); applyZoom(); }
@@ -2256,8 +2343,10 @@ stage.addEventListener("touchmove", e => {
   else if (g.mode === "up") { g.dy = dy; moveTo(0, dy * 0.3); }
 }, { passive: false });
 stage.addEventListener("touchend", e => {
+  clearTimeout(holdT);
   if (!g) return;
   const cur = g;
+  if (cur.mode === "hold") { g = null; viewer.classList.remove("fast"); setRate(cur.rate, true); return; }
   if (cur.pinch) { if (e.touches.length === 0) { g = null; if (zoom <= 1.02) resetZoom(); } return; }
   g = null;
   if (cur.mode === "page") {
@@ -2276,7 +2365,7 @@ stage.addEventListener("touchend", e => {
     if ((cur.dy || 0) < -70) showDetails();
   } else if (!cur.mode) {
     const now = performance.now(), pt = e.changedTouches[0], box = stage.getBoundingClientRect();
-    const toggle = () => { uiTouched = true; viewer.classList.toggle("hide-ui"); };
+    const toggle = () => { uiTouched = true; viewer.classList.toggle("hide-ui"); if (viewer.classList.contains("hide-ui")) volPop.classList.remove("on"); else keepUi(); };
     if (now - lastTap < 280) {
       clearTimeout(tapTimer); lastTap = 0;
       if (kindOf(vCur || {}) === "photo") {
@@ -2292,6 +2381,15 @@ stage.addEventListener("touchend", e => {
   }
 }, { passive: true });
 
+stage.addEventListener("touchcancel", () => {
+  clearTimeout(holdT);
+  if (!g) return;
+  const cur = g; g = null;
+  if (cur.mode === "hold") { viewer.classList.remove("fast"); setRate(cur.rate, true); }
+  else if (cur.mode === "page" || cur.mode === "down" || cur.mode === "up") { viewer.classList.remove("dragging"); animateTo(cur.mode === "page" ? cur.dx || 0 : 0, cur.mode === "page" ? 0 : cur.dy || 0, 0, 0); }
+}, { passive: true });
+
+let skipSum = 0, skipAt = 0;
 function skipBy(ms) {
   if (!Native || !vS.dur) return;
   triggerHaptic();
@@ -2299,7 +2397,10 @@ function skipBy(ms) {
   Native.playerSeek(to, false);
   vS.pos = to; vS.t0 = performance.now();
   const el = $("#vSkip");
-  el.textContent = ms < 0 ? "−10 s" : "+10 s";
+  // Quick repeats add up: +10, +20, +30…
+  const again = performance.now() - skipAt < 800 && Math.sign(skipSum) === Math.sign(ms);
+  skipSum = (again ? skipSum : 0) + ms; skipAt = performance.now();
+  el.textContent = (ms < 0 ? "−" : "+") + Math.abs(skipSum) / 1000 + " s";
   el.className = "v-skip " + (ms < 0 ? "left" : "right");
   void el.offsetWidth; el.classList.add("on");
   paintSeek(true);
@@ -2477,7 +2578,7 @@ $("#vMore").onclick = () => {
     if (key === "info") showDetails();
     if (key === "pip") Native.playerPip();
     if (key === "copy") api("/api/copy", { text: e.url }).then(() => toast("Link copied"));
-    if (key === "speed") openMenu(`<div class="sheet-handle"></div><div class="m-title">Playback speed</div>${[0.5, 1, 1.25, 1.5, 2].map(s => `<button type="button" class="m-item ${vS.rate === s ? "cur" : ""}" data-k="${s}">${s === 1 ? "Normal" : s + "x"}</button>`).join("")}`, "sheet-menu", v => { vS.pos = curMs(); vS.t0 = performance.now(); vS.rate = +v; if (Native) Native.playerRate(+v); toast("Speed " + v + "x"); });
+    if (key === "speed") openSpeedMenu();
     if (key === "open") api("/api/open/" + e.id, {}).catch(err => toast(err.message || "Couldn't open"));
     if (key === "again") { closeViewer(); show("download"); urlEl.value = e.url; fetchInfo(); }
     if (key === "vault") vaultToggle(e);

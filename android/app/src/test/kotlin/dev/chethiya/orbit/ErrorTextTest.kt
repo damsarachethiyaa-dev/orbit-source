@@ -14,6 +14,11 @@ class ErrorTextTest {
         assertTrue(msg, msg.startsWith("Instagram needs you to sign in"))
     }
 
+    @Test fun plainServerAnswersAreExplained() {
+        assertTrue(f("Server returned HTTP 404.").contains("doesn't exist"))
+        assertTrue(f("Server returned HTTP 403.").contains("blocked"))
+    }
+
     @Test fun redditAndVimeoAskToSignIn() {
         assertTrue(f("ERROR: [Reddit] abc: Account authentication is required").startsWith("Reddit needs you to sign in"))
         assertTrue(f("ERROR: [vimeo] 1: The web client only works when logged-in").startsWith("Vimeo needs you to sign in"))
