@@ -180,8 +180,8 @@ function animateOut(backdrop, panel) {
   const from = ghost.style.transform || "none";
   const a = ghost.animate(isPop
     ? [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "scale(.94)" }]
-    : [{ transform: from }, { transform: "translateY(105%)" }], { duration: isPop ? 140 : 220, easing: "cubic-bezier(.3,0,.8,.15)", fill: "forwards" });
-  ghostBd.animate([{ opacity: 1 }, { opacity: 0 }], { duration: isPop ? 140 : 220, fill: "forwards" });
+    : [{ transform: from }, { transform: "translateY(105%)" }], { duration: isPop ? 110 : 150, easing: "cubic-bezier(.3,0,.8,.15)", fill: "forwards" });
+  ghostBd.animate([{ opacity: 1 }, { opacity: 0 }], { duration: isPop ? 110 : 150, fill: "forwards" });
   a.onfinish = () => ghostBd.remove();
   setTimeout(() => ghostBd.remove(), 400);
 }
@@ -248,8 +248,8 @@ function show(view, keepFilter) {
   const hadFilter = libFilter.type !== "all";
   if (view === "library" && !keepFilter) libFilter = { type: "all" };
   if (view !== "library") { vaultUnlocked = false; vaultAskedAuth = false; vaultResetting = false; vaultNewPin = ""; }      // the vault locks again as soon as you leave it
-  curView = view;
-  if (!["settings", "search", "photosview", "notices"].includes(view)) lastTab = view;
+  curView = view; $("#coach").hidden = true;
+  if (!["settings", "search", "photosview", "notices", "account"].includes(view)) lastTab = view;
   if (view !== "library") { apStop(); datePill.classList.remove("on"); }
   dockFlip(() => {
     document.body.dataset.view = view;
@@ -258,12 +258,13 @@ function show(view, keepFilter) {
   $$(".view").forEach(v => v.classList.toggle("on", v.id === "v-" + view));
   main.scrollTop = same || keepFilter || (view === "library" && hadFilter) ? 0 : (viewScroll[view] || 0);
   if (view === "library") loadLib();
-  if (view === "collections") { loadCollections(); stagger(document.getElementById("v-collections"), ".sec-head, .pin-tile"); }
+  if (view === "collections") { loadCollections(); loadSmart().then(paintThings); stagger(document.getElementById("v-collections"), ".sec-head, .pin-tile, .other-item"); }
   if (view === "settings") { loadSettings(); stagger(document.getElementById("v-settings"), ".st-label, .st-group"); }
   if (view === "notices") openNotices();
-  if (view === "search") setTimeout(() => { const i = $("#searchInput"); if (i && !i.value) i.focus(); }, 60);
+  if (view === "search") openAsk();
+  if (view === "account") openAccount();
 }
-const DOCK_EASE = "cubic-bezier(.2,.9,.25,1)", DOCK_MS = 280;
+const DOCK_EASE = "cubic-bezier(.2,.9,.25,1)", DOCK_MS = 360;
 const calmMotion = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
 let indX = 0, indW = 0;
 function placeDockInd() {
@@ -377,7 +378,7 @@ async function fetchInfo(e) {
     info.isImage = isImage;
     $("#pThumb").src = d.thumbnail || "";
     $("#pTitle").textContent = d.title || (isImage ? "Photo" : "Untitled video");
-    $("#pSite").textContent = d.site || (isImage ? "Photo" : "Video");
+    $("#pSite").textContent = d.site ? siteOf(d) : isImage ? "Photo" : "Video";
     $("#pIco").style.cssText = icoStyle(d.site);
     $("#pDur").textContent = isImage ? (d.count ? `${d.count} photo${d.count > 1 ? "s" : ""}` : "Photo") : fmtTime(d.duration);
     $("#pSub").textContent = [d.uploader, isImage ? "Original High-Res" : (d.heights && d.heights[0] ? "up to " + d.heights[0] + "p" : "")].filter(Boolean).join("  /  ");
@@ -398,7 +399,7 @@ async function fetchInfo(e) {
       $("#pPick").hidden = true;
       $("#dl").innerHTML = `<span>Download</span>${svg(I.dl)}`;
       renderQualityOptions(cfg.default_quality);
-      setKind(d.audioOnly || cfg.default_quality === "audio" ? "audio" : "video");
+      setKind(d.audioOnly || wantMp3 || cfg.default_quality === "audio" ? "audio" : "video"); wantMp3 = false;
       if (d.audioOnly) {          // no video track exists, so don't offer one
         $("#seg").hidden = true;
         $("#quality").innerHTML = `<option value="audio">${audioLabel}, best quality</option>`;
@@ -676,10 +677,11 @@ const saveFavs = () => { try { localStorage.setItem("orbit_favs", JSON.stringify
 const isPhotoE = e => e.quality === "image" || e.quality === "photo";
 const isAudioE = e => e.quality === "audio";
 const kindOf = e => isPhotoE(e) ? "photo" : isAudioE(e) ? "audio" : "video";
-const siteOf = e => e.device ? "Earlier downloads" : (String(e.site || "").trim() || "Other");
+const SITE_NAME = { youtube: "YouTube", youtubetab: "YouTube", twitter: "X", tiktok: "TikTok", wechat: "WeChat", soundcloud: "SoundCloud", xiaohongshu: "Xiaohongshu", instagram: "Instagram", facebook: "Facebook" };
+const siteOf = e => e.device ? "Earlier downloads" : (SITE_NAME[String(e.site || "").toLowerCase()] || String(e.site || "").trim() || "Other");
 const onAndroid = !!window.OrbitAndroid;
 const streamUrl = id => onAndroid ? "https://orbit.local/stream/" + id : "/api/stream/" + id;
-const thumbUrl = (id, s) => onAndroid ? `https://orbit.local/thumb/${id}?s=${s || 384}` : streamUrl(id);
+const thumbUrl = (id, s) => onAndroid ? `https://orbit.local/thumb/${id}?s=${s || 384}` : `/api/thumb/${id}?s=${s || 384}`;
 const longDur = s => { s = Math.floor(s || 0); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
 const fmtDay = t => { const d = new Date(t * 1000); return d.toLocaleDateString("en-US", d.getFullYear() === new Date().getFullYear() ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" }); };
 const fmtClock = t => new Date(t * 1000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
@@ -690,7 +692,7 @@ const QBANDS = { 2160: ["4K", e => e.height >= 2160], 1080: ["1080p", e => e.hei
 const monthKey = e => { const d = new Date((e.t || 0) * 1000); return d.getFullYear() + "-" + d.getMonth(); };
 const monthName = k => { const [y, m] = k.split("-").map(Number); return new Date(y, m, 1).toLocaleDateString("en-US", { month: "long", year: "numeric" }); };
 function filterTitle(f) {
-  return ({ fav: "Favorites", video: "Videos", photo: "Photos", audio: "Audio", share: "Share-ready", vault: "Vault", recent: "Recent", trash: "Trash", "site-device": "Earlier downloads", downloads: "Downloads", onthisday: "On this day" })[f.type]
+  return f.type === "ids" ? f.val : ({ fav: "Favorites", video: "Videos", photo: "Photos", audio: "Audio", share: "Share-ready", vault: "Vault", recent: "Recent", trash: "Trash", "site-device": "Earlier downloads", downloads: "Downloads", onthisday: "On this day" })[f.type]
     || (f.type === "album" ? (albums.find(a => a.id === f.val) || {}).name || "Album" : f.type === "month" ? monthName(f.val) : f.type === "site" || f.type === "bucket" ? f.val : f.type === "by" ? `${f.val} ${f.year}` : f.type === "q" ? QBANDS[f.val][0] : "Photos");
 }
 function applyFilter(list) {
@@ -711,6 +713,7 @@ function applyFilter(list) {
     case "downloads": return list.filter(e => !e.device);
     case "site-device": return list.filter(e => e.device);
     case "q": return list.filter(QBANDS[f.val][1]);
+    case "ids": return f.items;
     case "recent": return list.slice(0, 60);
     case "onthisday": return list.filter(e => { const d = new Date(e.t * 1000); return d.getMonth() === now.getMonth() && d.getDate() === now.getDate() && d.getFullYear() < now.getFullYear(); });
   }
@@ -1196,6 +1199,8 @@ function renderLib(force) {
   $("#libCount").textContent = `${list.length} item${list.length === 1 ? "" : "s"}`;
   $("#libClear").hidden = true;
   if (f.type === "all") renderMemories(list); else $("#memories").hidden = true;
+  $("#askStrip").hidden = f.type !== "all" || !list.length;
+  $("#libEmptyBtn").onclick = () => show("download");
   gridLayout = computeGrid(list.length);
   layoutGrid();
   renderWindow(true);
@@ -1211,7 +1216,7 @@ function renderLib(force) {
   if (selMode) updateSelUi();
 }
 function openFilter(f) { filterFrom = curView; libFilter = f; show("library", true); }
-$("#filterBack").onclick = () => { triggerHaptic(); if (filterFrom === "collections") show("collections"); else { libFilter = { type: "all" }; vaultUnlocked = false; renderLib(); mainEl.scrollTop = 0; } };
+$("#filterBack").onclick = () => { triggerHaptic(); if (filterFrom === "search" || filterFrom === "download") { const to = filterFrom; filterFrom = "library"; pickTool = null; show(to); } else if (filterFrom === "collections") show("collections"); else { libFilter = { type: "all" }; vaultUnlocked = false; renderLib(); mainEl.scrollTop = 0; } };
 $("#libEmptyBtn").onclick = () => show("download");
 
 /* ----- removing and hiding (shared by selection and viewer) ----- */
@@ -1271,12 +1276,19 @@ async function vaultItems(items, restore) {
 let selMode = false; const sel = new Set();
 const selItems = () => (libFilter.type === "trash" ? trashAll : libAll).filter(e => sel.has(e.id));
 function updateSelUi() {
-  $("#selCount").textContent = sel.size + " selected";
+  $("#selCount").textContent = sel.size;
+  const bin = libFilter.type === "trash", vt = libFilter.type === "vault";
+  $('[data-sel="selVault"] span').textContent = bin || vt ? "Restore" : "Vault"; $('[data-sel="selDelete"] span').textContent = bin ? "Delete" : "Trash";
   gridCells.forEach(c => c.classList.toggle("sel", sel.has(c.dataset.id)));
 }
 function enterSelect(id) { apStop(); selMode = true; document.body.classList.add("selecting"); $("#tbNormal").hidden = true; $("#tbSelect").hidden = false; if (id) sel.add(id); updateSelUi(); }
 function exitSelect() { setTimeout(apPick, 200); selMode = false; sel.clear(); document.body.classList.remove("selecting"); $("#tbNormal").hidden = false; $("#tbSelect").hidden = true; gridCells.forEach(c => c.classList.remove("sel")); }
 function toggleSel(id) { sel.has(id) ? sel.delete(id) : sel.add(id); if (!sel.size) exitSelect(); else updateSelUi(); }
+$("#selSheet").addEventListener("click", e => {
+  const b = e.target.closest("[data-sel]"); if (!b) return;
+  if (b.dataset.sel === "all") { triggerHaptic(); const every = sel.size === libView.length; if (every) { exitSelect(); return; } libView.forEach(x => sel.add(x.id)); updateSelUi(); return; }
+  $("#" + b.dataset.sel).click();
+});
 $("#selClose").onclick = () => { triggerHaptic(); exitSelect(); };
 $("#selShare").onclick = async () => {
   triggerHaptic();
@@ -1334,6 +1346,7 @@ gridEl.addEventListener("click", e => {
   if (longFired) { longFired = false; return; }
   triggerHaptic();
   if (selMode) { toggleSel(c.dataset.id); return; }
+  if (pickTool) { const e = libView[+c.dataset.i], fn = pickTool; pickTool = null; fn(e, c.getBoundingClientRect()); return; }
   openViewer(libView, +c.dataset.i, c.getBoundingClientRect());
 });
 
@@ -1443,8 +1456,8 @@ $("#viewAllSites").onclick = e => {
 };
 
 /* ----- top bar ----- */
-$("#btnAvatar").onclick = () => show("settings");
-$("#settingsBack").onclick = () => show(lastTab);
+$("#btnAvatar").onclick = () => show("account");
+$("#settingsBack").onclick = () => show("account");
 let pvFrom = "library";
 const openPhotosView = () => { pvFrom = curView; show("photosview"); };
 $("#gridMore").onclick = openPhotosView;
@@ -1477,7 +1490,7 @@ $("#rowQuality").onclick = () => {
     try { applySettings(await api("/api/settings", { default_quality: k })); toast("Default quality: " + QNAMES[k]); } catch (err) { toast("Couldn't save: " + err.message); }
   });
 };
-$("#btnAdd").onclick = () => { show("download"); setTimeout(() => urlEl.focus(), 80); };
+$("#btnAdd").onclick = openCreate;
 $("#statusChip").onclick = () => show("download");
 let lastJobs = [], updateReady = false, lastActive = 0, itemCount = 0, chipText = "";
 function updateStatus(active, list = lastJobs) {
@@ -1590,7 +1603,7 @@ function paintNotices() {
   if (updateReady) html += `<button type="button" class="n-banner" data-act="update"><b>Orbit update available</b><small>Tap to download and install</small></button>`;
   notices.slice(0, 60).forEach((n, i) => {
     const g = noticeGroup(n.t);
-    if (g !== group) { group = g; html += `<h4 class="n-sec">${g}</h4>`; }
+    if (g !== group) { group = g; html += `<h4 class="n-sec wave">${g}</h4>`; }
     const acts = n.state === "error" && n.url ? `<span class="n-acts"><span class="n-act" data-na="retry">Try again</span><span class="n-act" data-na="copy">Copy link</span></span>` : "";
     html += `<div role="button" tabindex="0" class="n-card ${n.state}" data-i="${i}">${noticeThumb(n.id, n.thumb, n.state)}<span class="n-copy"><b>${esc(shortTitle(n.title, 44))}</b><small>${esc(n.body)}</small>${acts}</span><span class="n-time">${esc(agoText(n.t))}${n.read ? "" : '<i class="n-dot"></i>'}</span></div>`;
   });
@@ -1634,6 +1647,8 @@ async function openNotices() {
 /* ---------------- settings ---------------- */
 const QNAMES = { best: "Best available", 2160: "4K (2160p)", 1440: "1440p", 1080: "1080p", 720: "720p", 480: "480p", audio: "Audio only (MP3)" };
 function applySettings(s) {
+  if (s.smart !== undefined) $("#setSmart").checked = s.smart !== false;
+  if (s.memories !== undefined) $("#setMemories").checked = s.memories !== false;
   cfg = s;
   $("#setPath").textContent = s.save_dir;
   if (window.OrbitAndroid) {
@@ -1889,7 +1904,7 @@ if (sUpdateNow) sUpdateNow.addEventListener("click", () => {
 /* Tapping an Android notification lands here. */
 window.onOrbitNotification = (id, view) => {
   loadNotices();
-  if (view === "download") { if (!viewer.hidden) closeViewer(); show("download"); return; }
+  if (view === "download" || view === "search") { if (!viewer.hidden) closeViewer(); show(view); return; }
   if (id) openInAppPlayer(id);
 };
 
@@ -1997,7 +2012,7 @@ const ICO = {
 const mi = (k, ic, label) => `<button type="button" class="m-item" data-k="${k}"><svg viewBox="0 0 24 24">${ic}</svg>${esc(label)}</button>`;
 
 const viewer = $("#playerModal"), vPhoto = $("#vPhoto"), vPoster = $("#vPoster"), vPages = $("#vPages"), stage = $("#vStage");
-const Native = window.OrbitAndroid || null;
+const Native = window.OrbitAndroid || window.OrbitWin || null;
 let vList = [], vIdx = 0, vCur = null;
 const vS = { playing: false, pos: 0, dur: 0, rate: 1, t0: 0, muted: false, scrub: false, scrubMs: 0 };
 const setIco = (id, path) => { const el = $(id); if (el) el.innerHTML = path; };
@@ -2127,9 +2142,9 @@ function openViewer(list, idx, fromRect) {
     viewer.classList.add("hero");
     vPages.style.transition = "none"; vPages.style.transform = heroTransform(fromRect);
     requestAnimationFrame(() => requestAnimationFrame(() => {
-      vPages.style.transition = "transform .26s cubic-bezier(.2,.9,.25,1)"; vPages.style.transform = "";
+      vPages.style.transition = "transform .38s cubic-bezier(.2,.9,.2,1)"; vPages.style.transform = "";
       viewer.classList.remove("hero-bars");
-      setTimeout(() => { vPages.style.transition = ""; viewer.classList.remove("hero"); }, 270);
+      setTimeout(() => { vPages.style.transition = ""; viewer.classList.remove("hero"); }, 390);
     }));
     viewer.classList.add("hero-bars");
   }
@@ -2150,7 +2165,7 @@ function closeViewer() {
   document.body.classList.remove("viewing"); document.documentElement.classList.remove("viewing");
   viewer.classList.add("closing");
   if (!vPhoto.hidden && vPhoto.naturalWidth) vPoster.hidden = true; else if (e && kindOf(e) !== "audio") vPoster.hidden = false;
-  vPages.style.transition = "transform .2s cubic-bezier(.3,0,.2,1), opacity .2s";
+  vPages.style.transition = "transform .28s cubic-bezier(.3,0,.1,1), opacity .22s";
   vPages.style.transform = rect ? heroTransform(rect) : "scale(.92)";
   vPages.style.opacity = rect ? "1" : "0";
   setTimeout(() => {
@@ -2160,7 +2175,7 @@ function closeViewer() {
     vPhoto.removeAttribute("src"); vPoster.removeAttribute("src"); resetZoom();
     if (libDirty && curView === "library") { libDirty = false; renderLib(true); }
     else apPick();
-  }, 205);
+  }, 285);
   return true;
 }
 /* The queue's Play button still calls this. */
@@ -2561,7 +2576,8 @@ function showDetails() {
     ${row("Name", e.title)}${row("Taken", e.t ? fmtDay(e.t) + ", " + fmtClock(e.t) : "")}${row(e.device ? "Folder" : "Source", e.device ? e.bucket : siteOf(e))}
     ${row("Type", k === "photo" ? "Photo" : k === "audio" ? "Audio (MP3)" : "Video")}
     ${row("Size", fmtSize(e.size))}${row("Resolution", e.height ? e.height + "p" : "")}${row("Length", e.dur ? longDur(e.dur) : "")}${row("Codec", e.codec)}
-    ${row("Location", e.vault ? "Private vault" : "On this phone")}
+    ${row("Location", e.vault ? "Private vault" : onAndroid ? "On this phone" : "On this PC")}
+    ${seenIn(e)}
     ${e.url ? `<div class="d-row link"><span>Link</span><b>${esc(e.url)}</b></div>` : ""}`, "sheet-menu");
 }
 $("#vDate").onclick = showDetails;
@@ -2593,7 +2609,9 @@ window.orbitBack = () => {
   if (!viewer.hidden) { closeViewer(); return true; }
   if (selMode) { exitSelect(); return true; }
   if (curView === "photosview") { backFade(() => show(pvFrom)); return true; }
-  if (curView === "settings" || curView === "search" || curView === "notices") { backFade(() => show(lastTab)); return true; }
+  if (curView === "settings") { backFade(() => show("account")); return true; }
+  if (curView === "search" && !$("#askHome").classList.contains("on") && $("#aiThread").children.length) { askReset(); return true; }
+  if (curView === "account" || curView === "search" || curView === "notices") { backFade(() => show(lastTab)); return true; }
   if (curView === "library" && libFilter.type !== "all") { backFade(() => $("#filterBack").click()); return true; }
   if (curView !== "library") { backFade(() => show("library")); return true; }
   return false;
@@ -2786,15 +2804,6 @@ async function toggleVaultItem(id, currentVaultStatus) {
 /* ---------------- 5. Search (results come straight from YouTube) ---------------- */
 const searchForm = $("#searchForm");
 const searchInput = $("#searchInput");
-const searchResults = $("#searchResults");
-
-function searchEmpty(title, sub) {
-  const box = $("#searchEmpty");
-  box.hidden = false;
-  box.querySelector("p").textContent = title;
-  box.querySelector(".empty-sub").textContent = sub;
-}
-
 const srCardHtml = v => `
         <li class="sr-card">
           <div class="sr-thumb"><img src="${esc(v.thumb)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${v.duration ? `<span class="dur">${esc(v.duration)}</span>` : ""}</div>
@@ -2809,48 +2818,6 @@ const srCardHtml = v => `
           </div>
         </li>`;
 
-async function runSearch(query) {
-  const q = String(query || "").trim();
-  if (!q) return;
-  searchInput.value = q;
-  searchInput.blur();
-  $("#searchEmpty").hidden = true;
-  $("#searchChips").hidden = true; $("#tryLabel").hidden = true;
-  searchResults.innerHTML = "";
-  $("#searchSkeleton").hidden = false;
-  $("#searchGo").disabled = true;
-  try {
-    const r = await api("/api/search", { query: q });
-    const list = r.results || [];
-    if (!list.length) {
-      searchEmpty("No results", "Try different keywords, or paste a link on the Download tab.");
-    } else {
-      searchResults.innerHTML = list.map(srCardHtml).join("");
-    }
-  } catch (err) {
-    searchEmpty("Search failed", err.message || "Check your connection and try again.");
-  } finally {
-    $("#searchSkeleton").hidden = true;
-    $("#searchGo").disabled = false;
-  }
-}
-
-searchForm?.addEventListener("submit", e => { e.preventDefault(); triggerHaptic(); if (libMode) { searchInput.blur(); runLibSearch(); } else if (aiMode) aiSend(searchInput.value); else runSearch(searchInput.value); });
-let libSearchSet = [], libSearchT = 0;
-function runLibSearch() {
-  const box = $("#libResults"), words = searchInput.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.length) { box.innerHTML = '<p class="lib-hint">Type a title or a source, like TikTok.</p>'; return; }
-  libSearchSet = libAll.filter(e => !e.vault && words.every(w => (String(e.title || "") + " " + siteOf(e)).toLowerCase().includes(w))).slice(0, 120);
-  box.innerHTML = libSearchSet.length
-    ? `<p class="lib-hint">${libSearchSet.length} result${libSearchSet.length === 1 ? "" : "s"}</p><div class="lib-grid">` + libSearchSet.map((e, i) => `<button type="button" class="lib-hit" data-i="${i}">${thumbBox(e, 360)}<span>${esc(e.title || "")}</span></button>`).join("") + "</div>"
-    : '<p class="lib-hint">Nothing in your downloads matches that.</p>';
-}
-searchInput?.addEventListener("input", () => { if (!libMode) return; clearTimeout(libSearchT); libSearchT = setTimeout(runLibSearch, 140); });
-$("#libResults").addEventListener("click", e => { const b = e.target.closest(".lib-hit"); if (b) { triggerHaptic(); openViewer(libSearchSet, +b.dataset.i, b.getBoundingClientRect()); } });
-$("#searchChips")?.addEventListener("click", e => {
-  const c = e.target.closest(".chip");
-  if (c) { triggerHaptic(); if (aiMode) aiSend(c.dataset.q); else runSearch(c.dataset.q); }
-});
 const onResultClick = async e => {
   const btn = e.target.closest("[data-act]");
   if (!btn) return;
@@ -2874,47 +2841,22 @@ const onResultClick = async e => {
     toast(err.message || "Couldn't start the download");
   }
 };
-searchResults?.addEventListener("click", onResultClick);
 $("#aiThread").addEventListener("click", onResultClick);
 
 /* ---------------- AI helper: Gemini turns your words into searches; every result is a real YouTube hit ---------------- */
-let libMode = false, aiMode = false, aiHasKey = false, aiModel = "", aiBusy = false, aiHistory = [], aiLibSets = [];
+var askYt = false;
+let aiHasKey = false, aiModel = "", aiBusy = false, aiHistory = [], aiLibSets = [];
 const SPARK = '<svg viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></svg>';
-function paintSearchMode() {
-  $$("#searchSeg button").forEach(b => b.classList.toggle("on", b.dataset.mode === (libMode ? "library" : aiMode ? "ai" : "search")));
-  $("#searchInput").placeholder = libMode ? "Search your downloads" : aiMode ? "Search or ask" : "Search YouTube";
-  $("#libResults").hidden = !libMode;
-  if (libMode) {
-    $("#aiNoKey").hidden = true; $("#aiThread").hidden = true; $("#searchResults").hidden = true; $("#searchForm").hidden = false;
-    $("#searchChips").hidden = true; $("#tryLabel").hidden = true; $("#searchEmpty").hidden = true; $("#searchSkeleton").hidden = true;
-    runLibSearch();
-    return;
-  }
-  $("#tryLabel").textContent = aiMode ? "Try asking" : "Try searching";
-  const needKey = aiMode && !aiHasKey;
-  $("#aiNoKey").hidden = !needKey;
-  $("#aiThread").hidden = !aiMode;
-  const usedChips = aiMode ? aiHistory.length > 0 : $("#searchResults").children.length > 0;
-  $("#searchForm").hidden = needKey; $("#searchChips").hidden = needKey || usedChips; $("#tryLabel").hidden = needKey || usedChips;
-  $("#searchResults").hidden = aiMode;
-  $("#searchEmpty").hidden = true;
-  $("#searchSkeleton").hidden = true;
-}
 async function refreshAiStatus() {
   let own = false, shared = false;
   try { const s = await api("/api/ai/status"); aiHasKey = !!s.hasKey; aiModel = s.model || ""; own = !!s.ownKey; shared = !!s.shared; } catch {}
-  $("#aiKeyInfo").textContent = own ? `Added · ${aiModel || "ready"} · stored only on this phone` : shared ? "Using Orbit's shared AI. Add your own key to avoid the daily limit." : "Not added. Needed for Ask AI.";
-  paintSearchMode();
+  $("#aiKeyInfo").textContent = own ? `Added · ${aiModel || "ready"} · stored only on this phone` : shared ? "Using Orbit's shared AI. Add your own key to avoid the daily limit." : "Ask Orbit works without it. A key adds free-form chat.";
+  $("#rowAiLib").hidden = !aiHasKey;
 }
-$("#searchSeg").addEventListener("click", e => {
-  const b = e.target.closest("button"); if (!b) return;
-  triggerHaptic(); libMode = b.dataset.mode === "library"; aiMode = b.dataset.mode === "ai"; paintSearchMode();
-  try { localStorage.setItem("orbit_search_mode", b.dataset.mode); } catch {}
-});
 function openAiKeySheet() {
   triggerHaptic();
   openMenu(`<div class="sheet-handle"></div><div class="m-title">Gemini API key</div>
-    <p class="ai-key-note">Your key is checked with Google, stored only on this phone and used only for Ask AI requests. Google may bill you for usage on paid keys.</p>
+    <p class="ai-key-note">Your key is checked with Google, stored only on this phone and used only for your questions. Google may bill you for usage on paid keys.</p>
     <div class="field ai-key-field"><input id="aiKeyInput" type="password" placeholder="Paste your API key" spellcheck="false" autocomplete="off"></div>
     <p class="ai-key-err" id="aiKeyErr" hidden></p>
     <div class="ai-key-btns">
@@ -2943,42 +2885,188 @@ $("#rowAccounts").onclick = async () => {
     if (act === "out") { await api("/api/accounts/signout", { key }).catch(err => toast(err.message)); toast("Signed out"); }
   });
 };
-$("#rowAiKey").onclick = openAiKeySheet; $("#aiAddKey").onclick = openAiKeySheet;
+$("#rowAiKey").onclick = openAiKeySheet;
 function aiAdd(html, cls) {
   const d = document.createElement("div"); d.className = "ai-msg " + cls; d.innerHTML = html;
   $("#aiThread").appendChild(d);
   requestAnimationFrame(() => mainEl.scrollTo({ top: mainEl.scrollHeight, behavior: "smooth" }));
   return d;
 }
-async function aiSend(text) {
-  const q = String(text || "").trim();
-  if (!q || aiBusy) return;
-  aiBusy = true; searchInput.value = ""; searchInput.blur(); $("#searchGo").disabled = true;
-  $("#searchChips").hidden = true; $("#tryLabel").hidden = true;
-  aiAdd(esc(q), "me");
-  const wait = aiAdd(`<span class="ai-spark">${SPARK}</span><span class="ai-dots"><i></i><i></i><i></i></span>`, "ai");
-  aiHistory.push({ role: "user", text: q });
-  try {
-    const pool = libAll.filter(e => !e.vault).slice(0, 250);
-    const r = await api("/api/ai/chat", { messages: aiHistory.slice(-10), library: aiLibOn ? pool.map(e => `${e.title || ""} (${siteOf(e)})`) : [] });
-    aiHistory.push({ role: "model", text: r.reply || "" });
-    wait.innerHTML = `<span class="ai-spark">${SPARK}</span><div class="ai-text">${esc(r.reply || "")}</div>`;
-    const kw = (r.keywords || []).map(k => String(k).toLowerCase()).filter(k => k.length > 2);
-    const byNumber = aiLibOn ? (r.matches || []).map(n => pool[n]).filter(Boolean) : [];
-    const local = (byNumber.length ? byNumber : kw.length ? libAll.filter(e => !e.vault && kw.some(k => String(e.title || "").toLowerCase().includes(k))) : []).slice(0, 12);
-    if (local.length) {
-      aiLibSets.push(local);
-      aiAdd(`<h4 class="ai-sub">Already in your downloads</h4><div class="hrail ai-lib">${local.map((e, i) => `<button type="button" class="ai-thumb" data-set="${aiLibSets.length - 1}" data-i="${i}">${thumbBox(e, 384)}</button>`).join("")}</div>`, "block");
-    }
-    const list = r.results || [];
-    if (list.length) aiAdd(`<h4 class="ai-sub">From YouTube</h4><ul class="search-results flush">${list.map(srCardHtml).join("")}</ul>`, "block");
-    else if ((r.queries || []).length) aiAdd(esc(r.searchError ? "YouTube search failed: " + r.searchError : "YouTube returned nothing for that. Try different words."), "ai note");
-  } catch (err) {
-    aiHistory.pop();
-    wait.className = "ai-msg ai note";
-    wait.textContent = err.message || "The AI helper couldn't answer. Check your connection and try again.";
-  } finally { aiBusy = false; $("#searchGo").disabled = false; }
+/* ---------------- Ask Orbit: plain words → your own photos and videos, then YouTube when it makes sense ---------------- */
+let smart = { items: {}, done: 0, total: 0, running: false }, phoneAll = [], smartT = 0, askPainted = "";
+const ASK_ICO = { calendar: '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 2.5v4M16 2.5v4M3 10h18"/>', eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>', size: '<path d="M4 20V10M10 20V4M16 20v-8M21 20H3"/>', clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>', video: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 9.5l5 2.5-5 2.5z"/>', photo: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="9" r="1.7"/><path d="M21 16l-5.5-5.5L5 21"/>', star: '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>', copy: '<path d="M9 9h11v11H9zM5 15V4h11"/>', past: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2"/>' };
+const askPool = () => { const seen = new Set(libAll.map(e => e.id)); return libAll.concat(historyAll.filter(e => kindOf(e) === "audio"), phoneAll.filter(e => !seen.has(e.id))); };
+const askOpt = () => ({ kindOf, favs, index: smart.items });
+/* The index grows while Orbit is open; the page asks for it again until everything has been looked at. */
+async function loadSmart() {
+  try { smart = { items: {}, done: 0, total: 0, ...(await api("/api/smart")) }; } catch { return; }
+  const el = $("#askStatus"), busy = smart.running && smart.total > smart.done;
+  el.hidden = !busy;
+  if (busy) { el.querySelector("span").textContent = `Getting to know your photos, ${smart.done.toLocaleString("en-US")} of ${smart.total.toLocaleString("en-US")}`; el.querySelector("b").style.width = Math.round(100 * smart.done / smart.total) + "%"; }
+  if (onAndroid) $("#smartInfo").textContent = $("#setSmart").checked && smart.done ? `${smart.done.toLocaleString("en-US")} items recognised on this phone. Nothing is uploaded.` : "Works on this phone only. Nothing is uploaded.";
+  clearTimeout(smartT);
+  if (busy && !document.hidden && (curView === "search" || curView === "collections")) smartT = setTimeout(() => loadSmart().then(() => { if (curView === "search" && smart.done % 5 === 0) paintAskHome(); }), 2500);
 }
+async function loadPhone() {
+  if (!onAndroid || mediaPerm === "none") return;
+  try { phoneAll = (await api("/api/media/all")).map(rowToItem).map(e => ({ ...e, phone: true })); } catch {}
+}
+function askRecent(add) {
+  let list = []; try { list = JSON.parse(localStorage.getItem("orbit_asked") || "[]"); } catch {}
+  if (add) { list = [add, ...list.filter(x => x.toLowerCase() !== add.toLowerCase())].slice(0, 5); try { localStorage.setItem("orbit_asked", JSON.stringify(list)); } catch {} }
+  return list;
+}
+const sizedOpt = () => askOpt();
+function paintAskHome(force) {
+  const pool = askPool(), s = OrbitSmart.suggest(pool, sizedOpt(), 6), past = askRecent().slice(0, 2);
+  const sig = JSON.stringify([s.ideas.map(i => i.text + i.n), s.things.map(t => t.name), past]);
+  if (!force && sig === askPainted) return;
+  askPainted = sig;
+  $("#askList").innerHTML = past.map(t => `<button type="button" class="ask-row" data-q="${esc(t)}"><svg viewBox="0 0 24 24">${ASK_ICO.past}</svg><span>${esc(t)}</span></button>`).join("")
+    + s.ideas.map(i => `<button type="button" class="ask-row" data-q="${esc(i.text)}"><svg viewBox="0 0 24 24">${ASK_ICO[i.icon]}</svg><span>${esc(i.text)}</span><small>${i.n.toLocaleString("en-US")}</small></button>`).join("")
+    + `<button type="button" class="ask-row" data-q="Lofi music for studying on youtube"><svg viewBox="0 0 24 24">${ASK_ICO.video}</svg><span>Find lofi music on YouTube</span></button>`;
+  const things = s.things.map(t => ({ ...t, hit: OrbitSmart.run(t.name, pool, sizedOpt()).list[0] })).filter(t => t.hit).slice(0, 10);
+  $("#askThings").innerHTML = things.map(t => `<button type="button" class="ask-thing" data-q="${esc(t.name)}">${thumbBox(t.hit, 192)}<small>${esc(t.name)}</small></button>`).join("");
+  stagger($("#askList"));
+}
+function paintThings() {
+  const pool = askPool(), s = OrbitSmart.suggest(pool, sizedOpt(), 1);
+  const things = s.things.map(t => ({ ...t, hit: OrbitSmart.run(t.name, pool, sizedOpt()).list[0] })).filter(t => t.hit);
+  $("#thingsBox").hidden = things.length < 3;
+  $("#thingsRail").innerHTML = things.map(t => `<button type="button" class="thing" data-q="${esc(t.name)}">${thumbBox(t.hit, 256)}<span>${esc(t.name)}</span></button>`).join("");
+}
+$("#thingsRail").addEventListener("click", e => { const b = e.target.closest("[data-q]"); if (b) { show("search"); askReset(); ask(b.dataset.q); } });
+$("#thingsAsk").onclick = () => show("search");
+$("#askThings").addEventListener("click", e => { const b = e.target.closest("[data-q]"); if (b) { triggerHaptic(); ask(b.dataset.q); } });
+$("#askList").addEventListener("click", e => { const b = e.target.closest("[data-q]"); if (b) { triggerHaptic(); ask(b.dataset.q); } });
+$("#askStrip").onclick = () => { triggerHaptic(); const q = $("#askStrip").dataset.q; show("search"); if (q) { askReset(); ask(q); } };
+function openAsk() {
+  $("#coach").hidden = true; try { localStorage.setItem("orbit_coach", "done"); } catch {}
+  paintAskHome();
+  Promise.all([loadSmart(), phoneAll.length ? null : loadPhone()]).then(() => { if (curView === "search") paintAskHome(); });
+}
+function askReset() { aiHistory = []; aiLibSets = []; $("#aiThread").innerHTML = ""; $("#askHome").hidden = false; $("#askNew").hidden = true; paintAskHome(true); mainEl.scrollTop = 0; }
+$("#askNew").onclick = () => { triggerHaptic(); askReset(); searchInput.focus(); };
+/* The strip on the Photos page shows a different real idea now and then, so people see what can be asked. */
+let stripIdeas = [], stripAt = 0;
+function turnStrip() {
+  if (curView !== "library" || document.hidden || $("#askStrip").hidden) return;
+  if (!stripIdeas.length || stripAt % 12 === 0) stripIdeas = OrbitSmart.suggest(askPool(), sizedOpt(), 6).ideas;
+  if (!stripIdeas.length) return;
+  const i = stripIdeas[stripAt++ % stripIdeas.length], el = $("#askStripText");
+  $("#askStrip").dataset.q = i.text;
+  const set = () => { el.textContent = `“${i.text}” · ${i.n.toLocaleString("en-US")}`; };
+  if (calmMotionNow()) return set();
+  el.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(-6px)" }], { duration: 160 }).onfinish = () => { set(); el.animate([{ opacity: 0, transform: "translateY(6px)" }, { opacity: 1, transform: "none" }], { duration: 260, easing: "cubic-bezier(.2,0,0,1)" }); };
+}
+setInterval(turnStrip, 5000); setTimeout(() => loadSmart().then(turnStrip), 1800);
+function coachOnce() {
+  try { if (localStorage.getItem("orbit_coach")) return; } catch { return; }
+  setTimeout(() => { if (curView !== "library" || !libAll.length || !viewer.hidden) return; $("#coach").hidden = false; try { localStorage.setItem("orbit_coach", "seen"); } catch {} setTimeout(() => { $("#coach").hidden = true; }, 9000); }, 2600);
+}
+$("#coach").onclick = () => show("search");
+
+searchForm.addEventListener("submit", e => { e.preventDefault(); triggerHaptic(); ask(searchInput.value); });
+async function ask(text) {
+  let q = String(text || "").trim();
+  if (!q || aiBusy) return;
+  if (askYt) { askYt = false; searchInput.placeholder = "Search or ask"; if (!/youtube/i.test(q)) q += " on youtube"; }
+  const link = normalizeUrl(q);
+  if (/^https?:\/\//i.test(q) && link) { searchInput.value = ""; show("download"); urlEl.value = link; fetchInfo(); return; }
+  aiBusy = true; searchInput.value = ""; searchInput.blur(); $("#searchGo").disabled = true;
+  $("#askHome").hidden = true; $("#askNew").hidden = false; askRecent(q);
+  const mine = aiAdd(esc(q), "me");
+  const wait = aiAdd(`<span class="ai-spark">${SPARK}</span><span class="ai-dots"><i></i><i></i><i></i></span>`, "ai");
+  const say = t => { wait.innerHTML = `<span class="ai-spark">${SPARK}</span><div class="ai-text">${esc(t)}</div>`; };
+  try {
+    await refreshHistory();                       // something saved a moment ago counts too
+    if (!phoneAll.length) await loadPhone();
+    const r = OrbitSmart.run(q, askPool(), askOpt());
+    // For YouTube the question stays as typed ("lofi music"), only without the asking part.
+    const words = r.q.words.length || r.q.youtube ? q.replace(/\b(on|from|in)?\s*youtube\b/ig, " ").replace(/^\s*(please\s+)?(can you\s+)?(find|search( for)?|show|get|look for|download)( me)?\s+/i, "").replace(/\s+/g, " ").trim() : "";
+    const found = r.list, learning = smart.running && smart.total > smart.done, mineOnly = r.q.kind === "photo" || /\b(my|mine|i|saved)\b/i.test(q);
+    const wantsYt = r.q.youtube || (!mineOnly && !!words && (!found.length || (r.q.words.length > 1 && r.loose)));
+    let more = null;
+    if (aiHasKey && (wantsYt || !found.length)) {
+      aiHistory.push({ role: "user", text: q });
+      const pool = libAll.filter(e => !e.vault).slice(0, 250);
+      try { more = await api("/api/ai/chat", { messages: aiHistory.slice(-10), library: aiLibOn ? pool.map(e => `${e.title || ""} (${siteOf(e)})`) : [] }); aiHistory.push({ role: "model", text: more.reply || "" }); }
+      catch (err) { aiHistory.pop(); }
+    } else if (wantsYt && words) {
+      try { more = await api("/api/search", { query: words }); } catch (err) { more = { results: [], searchError: err.message }; }
+    }
+    if (found.length) say(r.title + ".");
+    else if (more && more.reply) say(more.reply);
+    else if (more && (more.results || []).length) say(r.q.youtube ? `Here's what YouTube has for “${words}”.` : `Nothing saved matches “${words}”, but YouTube has these.`);
+    else say(!r.understood && !words ? "Try something like “dog photos”, “biggest videos” or “what did I save in November”." : learning ? `Not found yet. Orbit has looked at ${smart.done.toLocaleString("en-US")} of ${smart.total.toLocaleString("en-US")} photos so far, so try again in a minute.` : "Nothing matches that. Try fewer or simpler words.");
+    if (found.length) askShow(found, r.title);
+    const list = (more && more.results) || [];
+    if (list.length) aiAdd(`<h4 class="ai-sub">From YouTube</h4><ul class="search-results flush">${list.slice(0, 10).map(srCardHtml).join("")}</ul>`, "block");
+    // Next steps that fit this answer.
+    const chips = [];
+    if (found.length > 3) { if (!r.q.kind) chips.push([q + " videos", "Only videos"], [q + " photos", "Only photos"]); if (r.q.sort !== "size") chips.push(["biggest " + q, "Biggest first"]); if (r.q.sort !== "old") chips.push(["oldest " + q, "Oldest first"]); if (!r.q.when) chips.push([q + " this year", "This year"]); }
+    if (words && !list.length) chips.push([words + " on youtube", "Search YouTube"]);
+    const ok = chips.filter(c => / on youtube$/.test(c[0]) || OrbitSmart.run(c[0], askPool(), askOpt()).list.length).slice(0, 4);
+    if (ok.length) aiAdd(`<div class="ask-chips">${ok.map(c => `<button type="button" class="chip" data-q="${esc(c[0])}">${esc(c[1])}</button>`).join("")}</div>`, "block");
+  } catch (err) { wait.className = "ai-msg ai note"; wait.textContent = err.message || "That didn't work. Try again."; }
+  finally {
+    aiBusy = false; $("#searchGo").disabled = false;
+    requestAnimationFrame(() => mainEl.scrollTo({ top: Math.max(0, mine.offsetTop - 76), behavior: "smooth" }));
+  }
+}
+function askShow(list, title) {
+  aiLibSets.push(list); const n = aiLibSets.length - 1, few = list.slice(0, 9);
+  aiAdd(`<div class="ask-grid n${Math.min(few.length, 9)}">${few.map((e, i) => `<button type="button" class="ai-thumb" data-set="${n}" data-i="${i}">${thumbBox(e, 384)}${e.dur ? `<em>${longDur(e.dur)}</em>` : ""}</button>`).join("")}</div>${list.length > 9 ? `<button type="button" class="tonal-btn ask-all" data-all="${n}" data-t="${esc(title)}">View all ${list.length.toLocaleString("en-US")}</button>` : ""}`, "block");
+}
+$("#aiThread").addEventListener("click", e => {
+  const c = e.target.closest(".chip[data-q]"), all = e.target.closest("[data-all]");
+  if (c) { triggerHaptic(); ask(c.dataset.q); }
+  if (all) { triggerHaptic(); filterFrom = "search"; libFilter = { type: "ids", val: all.dataset.t.replace(/^[\d,]+ /, "").replace(/^./, x => x.toUpperCase()), items: aiLibSets[+all.dataset.all] }; show("library", true); }
+});
+/* What was recognised in the open item, as things to tap. */
+function seenIn(e) {
+  const ix = smart.items[e.id], l = ix && String(ix[0] || "").split(",").filter(Boolean).slice(0, 6);
+  return l && l.length ? `<div class="d-seen"><span>Seen in this ${kindOf(e)}</span><div>${l.map(x => `<button type="button" class="chip" data-k="ask:${esc(x)}">${esc(x)}</button>`).join("")}</div></div>` : "";
+}
+document.addEventListener("click", e => { const b = e.target.closest('.d-seen [data-k^="ask:"]'); if (!b) return; e.stopPropagation(); closeMenu(false); if (!viewer.hidden) closeViewer(); show("search"); askReset(); ask(b.dataset.k.slice(4)); }, true);
+
+/* ---------------- account panel, Create menu and tools ---------------- */
+async function openAccount() {
+  stagger($("#v-account"), ".ac-card");
+  const n = libAll.filter(e => !e.vault), v = n.filter(e => kindOf(e) === "video").length;
+  $("#acCount").textContent = `${v.toLocaleString("en-US")} videos · ${(n.length - v).toLocaleString("en-US")} photos`;
+  $("#acVer").textContent = "Version " + (cfg.version || "");
+  const run = lastJobs.filter(j => ACTIVE.includes(j.state)).length;
+  $("#acDl").textContent = run ? `${run} running` : "Nothing running";
+  try {
+    const s = await api("/api/storage"), used = s.total - s.free, pct = x => Math.max(1, 100 * x / s.total);
+    $("#acUsed").textContent = `${fmtSize(s.orbit) || "0 MB"} used by Orbit`;
+    $("#acBar").style.width = pct(used) + "%"; $("#acBar").style.setProperty("--o", Math.min(100, 100 * s.orbit / Math.max(1, used)) + "%");
+    $("#acFree").textContent = `${fmtSize(s.free)} free of ${fmtSize(s.total)}`;
+  } catch { $("#acUsed").textContent = "Storage"; }
+}
+$("#acClose").onclick = () => show(lastTab);
+$("#v-account").addEventListener("click", e => { const b = e.target.closest("[data-go]"); if (b) show(b.dataset.go); });
+$("#acBig").onclick = () => { show("search"); askReset(); ask("Biggest videos"); };
+$("#acDup").onclick = () => { show("search"); askReset(); ask("Duplicate videos"); };
+function openCreate() {
+  triggerHaptic();
+  openMenu(`<div class="sheet-handle"></div><div class="m-title">Create new</div>${mi("link", '<path d="M12 3v12m0 0l-4-4m4 4l4-4M4 20h16"/>', "Download from a link")}${mi("mp3", '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>', "Link to MP3")}${mi("album", '<rect x="3" y="6" width="18" height="15" rx="3"/><path d="M7 2.5h10M12 10.5v6M9 13.5h6"/>', "Album")}${mi("trim", '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.5 8L20 18M8.5 16L20 6"/>', "Trimmed video")}<hr>${mi("ask", '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/>', "Ask Orbit")}`, "sheet-menu create", k => runTool(k));
+}
+var pickTool = null, wantMp3 = false;
+function pickFrom(type, msg, fn) { filterFrom = curView; libFilter = { type }; show("library", true); toast(msg); pickTool = fn; }
+async function runTool(k) {
+  triggerHaptic();
+  if (k === "link" || k === "mp3") { wantMp3 = k === "mp3"; show("download"); mainEl.scrollTop = 0; setTimeout(() => urlEl.focus(), 80); if (wantMp3) toast("Paste a link and Orbit saves the sound"); }
+  if (k === "yt" || k === "ask") { show("search"); if (k === "yt") { askReset(); askYt = true; searchInput.placeholder = "Search YouTube"; searchInput.focus(); } }
+  if (k === "album") { const al = await newAlbum([]); if (al) show("collections"); }
+  if (k === "trim") pickFrom("video", "Choose a video to trim", (e, r) => { openViewer(libView, libView.indexOf(e), r); setTimeout(openTrim, 900); });
+  if (k === "crop") pickFrom("photo", "Choose a photo to crop", (e, r) => { openViewer(libView, libView.indexOf(e), r); setTimeout(openCrop, 900); });
+  if (k === "small") pickFrom("video", "Choose a video to make smaller", async e => { try { await api("/api/convert/" + e.id, { mode: "chat", title: e.title || "" }); toast("Making a smaller copy", { action: "View", onAction: () => show("download") }); poll(); } catch (err) { toast(err.message, { kind: "error" }); } });
+}
+$("#tools").addEventListener("click", e => { const b = e.target.closest("[data-tool]"); if (b) runTool(b.dataset.tool); });
+$("#setSmart").onchange = e => { triggerHaptic(); saveSetting("smart", e.target.checked, e.target.checked ? "Orbit will recognise your photos" : "Recognition is off"); };
+$("#setMemories").onchange = e => { triggerHaptic(); saveSetting("memories", e.target.checked, e.target.checked ? "Memories on" : "Memories off"); };
 $("#aiThread").addEventListener("click", e => {
   const t = e.target.closest(".ai-thumb"); if (!t) return;
   triggerHaptic(); openViewer(aiLibSets[+t.dataset.set], +t.dataset.i, t.getBoundingClientRect());
@@ -3176,13 +3264,12 @@ function boot() {
   const params = new URLSearchParams(location.search);
   if (params.has("shot")) removeEventListener("focus", checkClip);
   if (["#library", "#settings", "#collections"].includes(location.hash)) show(location.hash.slice(1));
-  aiMode = (() => { try { return localStorage.getItem("orbit_search_mode") !== "search"; } catch { return true; } })();
-  try { if (localStorage.getItem("orbit_search_mode") === "library") { libMode = true; aiMode = false; } } catch {}
   refreshVaultState(); loadAlbums();
   refreshAiStatus();
   moveDockInd();
   loadNotices();
   loadSettings();
+  if (onAndroid) coachOnce();
   loadDevice().then(() => { deviceSig = mediaPerm + ":" + deviceAll.length + ":" + (deviceAll[0] ? deviceAll[0].id : ""); loadLib(); });
   loadLib();
   if (params.get("open") || params.get("view")) setTimeout(() => window.onOrbitNotification(params.get("open"), params.get("view")), 300);

@@ -105,6 +105,11 @@
             android:stopWithTask="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- The photo recognition library would send usage statistics to Google. Without this service it has nowhere to send them. -->
+        <service android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery" tools:node="remove" />
+
+        <receiver android:name=".MemoryReminder" android:exported="false" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

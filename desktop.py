@@ -102,11 +102,18 @@ class Api:
 
     def __init__(self):
         self._window = None
+        self._full = False
 
     def choose_folder(self, current=None):
         import webview
         r = self._window.create_file_dialog(webview.FOLDER_DIALOG, directory=current or "")
         return r[0] if r else None
+
+    def fullscreen(self, on):
+        """The player's full-screen button (double click, F or F11)."""
+        if self._window and bool(on) != self._full:
+            self._full = bool(on)
+            self._window.toggle_fullscreen()
 
     def _focus(self):
         try:
@@ -162,8 +169,8 @@ def main():
         else:
             import webview
             data, is_ephemeral = select_webview_storage(DATA / "webview")
-            api._window = webview.create_window("Orbit", url, js_api=api, width=1080, height=720,
-                                               min_size=(760, 560), background_color="#0b0b0b")
+            api._window = webview.create_window("Orbit", url, js_api=api, width=1240, height=820,
+                                               min_size=(760, 560), background_color="#000000")
             try:
                 webview.start(gui="edgechromium", storage_path=str(data), private_mode=False)
             except Exception:

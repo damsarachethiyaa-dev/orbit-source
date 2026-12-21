@@ -22,6 +22,8 @@ if not exist "%FFMPEG_DIR%ffmpeg.exe" (
     goto :fail
 )
 
+python "%~dp0sync_ui.py" || goto :fail
+
 if exist "%~dp0dist\Orbit" rmdir /s /q "%~dp0dist\Orbit"
 if exist "%~dp0dist\Orbit-Setup.exe" del /q "%~dp0dist\Orbit-Setup.exe"
 if not exist "%~dp0dist" mkdir "%~dp0dist"
@@ -29,7 +31,7 @@ python -m PyInstaller --noconfirm --clean --onedir --contents-directory _interna
   --name Orbit --icon "%~dp0orbit.ico" --version-file "%~dp0version_info.txt" ^
   --distpath "%~dp0dist" --workpath "%~dp0build" --specpath "%~dp0build" ^
   --paths . ^
-  --add-data "%~dp0static;static" ^
+  --add-data "%~dp0static;static" --add-data "%~dp0orbit.ico;." ^
   --add-binary "%FFMPEG_DIR%ffmpeg.exe;bin" --add-binary "%FFMPEG_DIR%ffprobe.exe;bin" ^
   --collect-submodules yt_dlp --collect-all webview ^
   desktop.py || goto :fail

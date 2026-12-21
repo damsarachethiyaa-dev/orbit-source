@@ -23,7 +23,7 @@ from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
 import updater  # Windows in-app updater helper
 
-APP_VERSION = "1.0.28"
+APP_VERSION = "1.0.35"
 GITHUB_REPO = "damsarachethiyaa-dev/orbit"
 
 DESKTOP = os.environ.get("ORBIT_DESKTOP") == "1"
@@ -42,6 +42,15 @@ _bundled = ROOT / "bin" / "ffmpeg.exe"
 FFMPEG = str(_bundled.parent) if _bundled.exists() else None
 
 app = Flask(__name__, static_folder=str(ROOT / "static"), static_url_path="")
+
+
+class _Off:
+    """Stands in for the app on routes only the website serves; the Windows app has its own in desktop_api.py."""
+    def __getattr__(self, _):
+        return lambda *a, **k: (lambda f: f)
+
+
+site = _Off() if DESKTOP else app
 jobs: dict[str, dict] = {}
 lock = threading.Lock()
 
@@ -712,9 +721,7 @@ def info():
         return jsonify(tw_info)
 
     try:
-        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "noplaylist": True,
-                               "skip_download": True}) as ydl:
-            d = ydl.extract_info(url, download=False)
+        d = read_link(url)
     except Exception as e:
         for v_fallback in (ig_info, tt_info, tw_info):
             if v_fallback and v_fallback.get("type") == "video" and v_fallback.get("directUrl"):
@@ -722,8 +729,8 @@ def info():
         social_img = resolve_social_and_web_image(url)
         if social_img and social_img.get("imageUrls"):
             return jsonify(social_img)
-        msg = str(e).replace("ERROR: ", "")
-        return jsonify(error=msg[:300] or "Couldn't read that link."), 422
+        msg = desktop_api.friendly(e) if DESKTOP else str(e).replace("ERROR: ", "")[:300]
+        return jsonify(error=msg or "Couldn't read that link."), 422
 
     heights = sorted({f["height"] for f in d.get("formats", []) if f.get("height")}, reverse=True)
     if not heights:
@@ -740,6 +747,23 @@ def info():
         imageUrls=[],
         heights=heights,
     )
+
+
+def read_link(url: str) -> dict:
+    """Link details; when YouTube asks for proof of being human, its other apps are tried."""
+    error = None
+    for client in (None, "tv,web_embedded", "ios,mweb", "android_vr"):
+        opts = {"quiet": True, "no_warnings": True, "noplaylist": True, "skip_download": True, "socket_timeout": 20}
+        if client:
+            opts["extractor_args"] = {"youtube": {"player_client": client.split(",")}}
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                return ydl.extract_info(url, download=False)
+        except Exception as e:
+            error = error or e
+            if "not a bot" not in str(e):
+                break
+    raise error
 
 
 def run_job(jid: str, url: str, quality: str):
@@ -893,7 +917,7 @@ def run_job(jid: str, url: str, quality: str):
         job["error"] = str(e).replace("ERROR: ", "")[:300]
 
 
-@app.post("/api/download")
+@site.post("/api/download")
 def download():
     body = request.get_json(silent=True) or {}
     url, quality = str(body.get("url") or "").strip(), body.get("quality", "best")
@@ -927,7 +951,7 @@ def public(jid, j):
             "site": j["site"], "thumb": j["thumb"], "quality": j["quality"], "size": j["size"], "created": j["created"]}
 
 
-@app.get("/api/status/<jid>")
+@site.get("/api/status/<jid>")
 def status(jid):
     j = jobs.get(jid)
     if not j:
@@ -935,12 +959,12 @@ def status(jid):
     return jsonify(public(jid, j))
 
 
-@app.get("/api/jobs")
+@site.get("/api/jobs")
 def list_jobs():
     return jsonify(sorted((public(k, v) for k, v in jobs.items()), key=lambda x: -x["created"]))
 
 
-@app.post("/api/cancel/<jid>")
+@site.post("/api/cancel/<jid>")
 def cancel(jid):
     j = jobs.get(jid)
     if not j:
@@ -949,7 +973,7 @@ def cancel(jid):
     return jsonify(ok=True)
 
 
-@app.post("/api/dismiss/<jid>")
+@site.post("/api/dismiss/<jid>")
 def dismiss(jid):
     j = jobs.get(jid)
     if j and j["state"] in ("done", "error", "cancelled"):
@@ -957,7 +981,7 @@ def dismiss(jid):
     return jsonify(ok=True)
 
 
-@app.get("/api/file/<jid>")
+@site.get("/api/file/<jid>")
 def file(jid):
     j = jobs.get(jid)
     if not j or j["state"] != "done" or DESKTOP:
@@ -971,127 +995,6 @@ def desktop_only():
         abort(404)
 
 
-def entry_path(hid) -> Path:
-    e = next((e for e in history() if e["id"] == hid), None)
-    if not e:
-        abort(404)
-    return Path(e["path"])
-
-
-@app.post("/api/reveal/<jid>")
-def reveal(jid):
-    """Show a finished file in Explorer (job id or library id)."""
-    desktop_only()
-    j = jobs.get(jid)
-    p = Path(j["path"]) if j and j.get("path") else entry_path(jid)
-    if not p.exists():
-        abort(404)
-    explorer_select(p)
-    return jsonify(ok=True)
-
-
-@app.post("/api/share/<hid>")
-def share_file(hid):
-    """Reveal and select a finished file for sharing."""
-    desktop_only()
-    j = jobs.get(hid)
-    p = Path(j["path"]) if j and j.get("path") else entry_path(hid)
-    if not p.exists():
-        abort(404)
-    explorer_select(p)
-    return jsonify(ok=True)
-
-
-@app.post("/api/open/<hid>")
-def open_file(hid):
-    desktop_only()
-    j = jobs.get(hid)
-    p = Path(j["path"]) if j and j.get("path") else entry_path(hid)
-    if not p.exists():
-        abort(404)
-    os.startfile(str(p))
-    return jsonify(ok=True)
-
-
-@app.get("/api/stream/<hid>")
-def stream_file(hid):
-    j = jobs.get(hid)
-    p = Path(j["path"]) if j and j.get("path") else entry_path(hid)
-    if not p.exists():
-        abort(404)
-    return send_file(str(p))
-
-
-@app.post("/api/compress/<hid>")
-def compress_file(hid):
-    desktop_only()
-    j = jobs.get(hid)
-    p = Path(j["path"]) if j and j.get("path") else entry_path(hid)
-    if not p.exists():
-        abort(404)
-    out_p = p.parent / f"[WeChat] {p.name}"
-    cmd = [FFMPEG or "ffmpeg", "-y", "-i", str(p), "-vf", "scale=-2:720", "-c:v", "libx264", "-crf", "28", "-preset", "faster", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out_p)]
-    try:
-        subprocess.run(cmd, check=True)
-    except Exception:
-        shutil.copy2(str(p), str(out_p))
-    new_id = uuid.uuid4().hex[:8]
-    add_history({"id": new_id, "title": f"[WeChat] {p.stem}", "site": "WeChat", "path": str(out_p), "size": out_p.stat().st_size if out_p.exists() else 0, "quality": "video", "thumb": "", "t": int(time.time()), "vault": False})
-    return jsonify(ok=True, id=new_id, title=f"[WeChat] {p.stem}")
-
-
-@app.post("/api/vault/<action>/<hid>")
-def vault_item(action, hid):
-    desktop_only()
-    j = jobs.get(hid)
-    p = Path(j["path"]) if j and j.get("path") else entry_path(hid)
-    if not p.exists():
-        abort(404)
-    vault_dir = save_dir() / ".vault"
-    vault_dir.mkdir(parents=True, exist_ok=True)
-    (vault_dir / ".nomedia").touch(exist_ok=True)
-    is_hide = action == "hide"
-    target_p = vault_dir / p.name if is_hide else save_dir() / p.name
-    if p.resolve() != target_p.resolve():
-        shutil.move(str(p), str(target_p))
-    with lock:
-        h = history()
-        for item in h:
-            if item.get("id") == hid:
-                item["path"] = str(target_p)
-                item["vault"] = is_hide
-        save_history(h)
-    return jsonify(ok=True)
-
-
-@app.get("/api/history")
-def get_history():
-    desktop_only()
-    return jsonify([{**e, "exists": Path(e["path"]).exists()} for e in history()])
-
-
-@app.delete("/api/history/<hid>")
-def del_history(hid):
-    desktop_only()
-    with lock:
-        e = next((x for x in history() if x["id"] == hid), None)
-        if e and e.get("path"):
-            try:
-                Path(e["path"]).unlink(missing_ok=True)
-            except Exception:
-                pass
-        _write(HISTORY_FILE, [item for item in history() if item["id"] != hid])
-    return jsonify(ok=True)
-
-
-@app.delete("/api/history")
-def clear_history():
-    desktop_only()
-    with lock:
-        _write(HISTORY_FILE, [])
-    return jsonify(ok=True)
-
-
 @app.get("/api/settings")
 def get_settings():
     desktop_only()
@@ -1102,6 +1005,9 @@ def get_settings():
         "latest_version": update_state["latest_version"],
         "yt_dlp": yt_dlp.version.__version__,
         "ffmpeg": bool(FFMPEG or shutil.which("ffmpeg")),
+        "ffmpeg_version": "Included with Orbit" if FFMPEG else "",
+        "engine_ready": True,
+        "build": "Windows",
     })
 
 
@@ -1114,6 +1020,10 @@ def set_settings():
         s["default_quality"] = body["default_quality"]
     if "auto_download" in body:
         s["auto_download"] = bool(body["auto_download"])
+    if body.get("audio_format") in ("mp3", "m4a"):
+        s["audio_format"] = body["audio_format"]
+    if "subtitles" in body:
+        s["subtitles"] = bool(body["subtitles"])
     if body.get("save_dir"):
         p = Path(str(body["save_dir"]))
         try:
@@ -1122,7 +1032,7 @@ def set_settings():
             return jsonify(error="Can't use that folder."), 400
         s["save_dir"] = str(p)
     _write(SETTINGS_FILE, s)
-    return jsonify(s)
+    return get_settings()
 
 
 @app.post("/api/open-folder")
@@ -1148,80 +1058,6 @@ def battery_status():
 def battery_request():
     return jsonify(ok=True)
 
-
-@app.post("/api/ai/query")
-def ai_query_endpoint():
-    data = request.get_json(silent=True) or {}
-    q = str(data.get("query") or "").strip()
-    if not q:
-        return jsonify(type="text", text="Please enter a search topic or question.", results=[])
-
-    q_lower = q.lower()
-    if "wechat" in q_lower or "compress" in q_lower:
-        return jsonify(
-            type="guide",
-            text="<b>WeChat Video Sharing & Compression Guide:</b><br>"
-                 "• <b>25MB Limit:</b> WeChat caps direct video transfers at 25MB.<br>"
-                 "• <b>Optimal Settings:</b> Standard H.264 video with AAC audio and faststart header.<br>"
-                 "• <b>1-Tap in Orbit:</b> Open your Library or the In-App Player and tap <b>Compress</b> to automatically transcode the video under 25MB.",
-            results=[]
-        )
-    if "whatsapp" in q_lower:
-        return jsonify(
-            type="guide",
-            text="<b>WhatsApp HD Video Guide:</b><br>"
-                 "• Standard video messages are compressed by WhatsApp and capped at 16MB.<br>"
-                 "• <b>Pro Tip:</b> Send your downloaded video as a <b>Document</b> instead of Gallery media to preserve full uncompressed 1080p/4K resolution up to 2GB!",
-            results=[]
-        )
-
-    results = []
-    try:
-        search_url = f"https://www.youtube.com/results?search_query={urllib.parse.quote(q)}"
-        req = urllib.request.Request(search_url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
-        with urllib.request.urlopen(req, timeout=8) as r:
-            html = r.read().decode("utf-8", errors="ignore")
-        m = re.search(r"var ytInitialData = ({.*?});</script>", html)
-        if m:
-            data_json = json.loads(m.group(1))
-            contents = data_json.get("contents", {}).get("twoColumnSearchResultsRenderer", {}).get("primaryContents", {}).get("sectionListRenderer", {}).get("contents", [])
-            for section in contents:
-                items = section.get("itemSectionRenderer", {}).get("contents", [])
-                for item in items:
-                    vr = item.get("videoRenderer")
-                    if vr:
-                        vid = vr.get("videoId")
-                        if not vid:
-                            continue
-                        title = vr.get("title", {}).get("runs", [{}])[0].get("text", "Video")
-                        channel = vr.get("ownerText", {}).get("runs", [{}])[0].get("text", "")
-                        duration = vr.get("lengthText", {}).get("simpleText", "")
-                        results.append({
-                            "title": title,
-                            "uploader": channel,
-                            "duration": duration,
-                            "url": f"https://www.youtube.com/watch?v={vid}",
-                            "thumb": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
-                        })
-                        if len(results) >= 5:
-                            break
-                if len(results) >= 5:
-                    break
-    except Exception:
-        pass
-
-    if results:
-        return jsonify(
-            type="search",
-            text=f"Found real top video matches for <b>{json.dumps(q)}</b>:",
-            results=results
-        )
-    else:
-        return jsonify(
-            type="text",
-            text=f'No video streams found for "{q}". Try different search keywords.',
-            results=[]
-        )
 
 
 # ---------------------------------------------------------------- in-app auto-updater
@@ -1441,6 +1277,11 @@ def update_manual_install():
 @app.get("/api/version")
 def get_version():
     return jsonify(version=APP_VERSION)
+
+
+if DESKTOP:
+    import desktop_api
+    desktop_api.install(sys.modules[__name__])
 
 
 if __name__ == "__main__":

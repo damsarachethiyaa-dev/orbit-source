@@ -36,8 +36,9 @@ object MediaLibrary {
         return ContentUris.withAppendedId(base, n)
     }
 
-    /** Compact rows: [id, name, time(s), size, width, height, duration(ms), folder]. Orbit's own downloads are left out. */
-    fun list(context: Context, history: JSONArray): JSONArray {
+    /** Compact rows: [id, name, time(s), size, width, height, duration(ms), folder]. Orbit's own downloads are left out.
+     * Only Orbit's folders, or [everything] on the phone (for Ask Orbit). */
+    fun list(context: Context, history: JSONArray, everything: Boolean = false): JSONArray {
         val ownIds = HashSet<String>()
         val ownPaths = HashSet<String>()
         for (i in 0 until history.length()) {
@@ -63,7 +64,7 @@ object MediaLibrary {
             cols.add(if (video) MediaStore.Video.Media.DATE_TAKEN else MediaStore.Images.Media.DATE_TAKEN)
             cols.add(if (video) MediaStore.Video.Media.BUCKET_DISPLAY_NAME else MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
             if (video) cols.add(MediaStore.Video.Media.DURATION)
-            context.contentResolver.query(uri, cols.toTypedArray(), ORBIT_ONLY, ORBIT_ARGS, null)?.use { c ->
+            context.contentResolver.query(uri, cols.toTypedArray(), if (everything) null else ORBIT_ONLY, if (everything) null else ORBIT_ARGS, null)?.use { c ->
                 while (c.moveToNext()) {
                     val rawId = c.getLong(0)
                     val id = prefix + rawId

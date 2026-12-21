@@ -67,7 +67,7 @@ class MainActivity : AppCompatActivity() {
     private fun notificationTarget(intent: Intent?): Pair<String, String>? {
         if (intent == null) return null
         val id = intent.getStringExtra(EXTRA_OPEN_ID).orEmpty().takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,64}")) }.orEmpty()
-        val view = intent.getStringExtra(EXTRA_OPEN_VIEW).orEmpty().takeIf { it == "download" }.orEmpty()
+        val view = intent.getStringExtra(EXTRA_OPEN_VIEW).orEmpty().takeIf { it == "download" || it == "search" }.orEmpty()
         return if (id.isBlank() && view.isBlank()) null else id to view
     }
 
@@ -183,6 +183,8 @@ class MainActivity : AppCompatActivity() {
         requestStoragePermissionsIfNeeded()
         initEngineAsync()
         resumeInterruptedDownloads()
+        MemoryReminder.schedule(applicationContext)
+        addShortcuts()
 
         webView = WebView(this).apply {
             setBackgroundColor(OrbitPlayer.APP_BG)
@@ -497,8 +499,14 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
+    override fun onStart() {
+        super.onStart()
+        SmartIndex.screens.incrementAndGet()
+    }
+
     override fun onStop() {
         super.onStop()
+        SmartIndex.screens.decrementAndGet()
         if (::orbitPlayer.isInitialized) orbitPlayer.onHostStopped()
     }
 
@@ -884,6 +892,9 @@ class MainActivity : AppCompatActivity() {
             path == "/api/media/permission" -> JSONObject().put("state", mediaPermissionState())
             path == "/api/media/request" -> { requestMediaAccess(); JSONObject().put("ok", true) }
             path == "/api/media/list" -> if (mediaPermissionState() == "none") JSONArray() else MediaLibrary.list(applicationContext, readHistory())
+            path == "/api/media/all" -> if (mediaPermissionState() == "none") JSONArray() else MediaLibrary.list(applicationContext, readHistory(), everything = true)
+            path == "/api/smart" -> { if (prefs().getBoolean("smart", true)) SmartIndex.start(applicationContext); SmartIndex.json(applicationContext) }
+            path == "/api/storage" -> storageInfo()
             path == "/api/media/trash" -> trashDeviceMedia(jsonIds(body), false)
             path == "/api/media/trashed" -> if (mediaPermissionState() == "none") JSONArray() else MediaLibrary.listTrashed(applicationContext)
             path == "/api/media/restore" -> restoreDeviceMedia(jsonIds(body))
@@ -962,6 +973,8 @@ class MainActivity : AppCompatActivity() {
             put("wifi_only", prefs().getBoolean("wifi_only", false))
             put("audio_format", prefs().getString("audio_format", "mp3"))
             put("subtitles", prefs().getBoolean("subtitles", false))
+            put("smart", prefs().getBoolean("smart", true))
+            put("memories", prefs().getBoolean("memories", true))
             put("version", BuildConfig.VERSION_NAME)
             put("build", if (BuildConfig.DEBUG) "Review build" else "Release build")
             put("yt_dlp", OrbitEngine.ytDlpVersion)
@@ -986,6 +999,8 @@ class MainActivity : AppCompatActivity() {
         }
         if (body.has("wifi_only")) edit.putBoolean("wifi_only", body.optBoolean("wifi_only", false))
         if (body.has("audio_format")) edit.putString("audio_format", if (body.optString("audio_format") == "m4a") "m4a" else "mp3")
+        if (body.has("smart")) edit.putBoolean("smart", body.optBoolean("smart", true))
+        if (body.has("memories")) edit.putBoolean("memories", body.optBoolean("memories", true))
         if (body.has("subtitles")) edit.putBoolean("subtitles", body.optBoolean("subtitles", false))
         if (body.has("save_dir")) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -1658,7 +1673,35 @@ class MainActivity : AppCompatActivity() {
         return OrbitEngine.cleanErrorMessage(raw)
     }
 
+    /** Space on the phone, and how much of it Orbit's downloads take. */
+    private fun storageInfo(): JSONObject {
+        val stat = android.os.StatFs(android.os.Environment.getExternalStorageDirectory().absolutePath)
+        var orbit = 0L
+        val h = readHistory()
+        for (i in 0 until h.length()) orbit += h.optJSONObject(i)?.optLong("size") ?: 0L
+        val rest = if (mediaPermissionState() == "none") JSONArray() else MediaLibrary.list(applicationContext, h)
+        for (i in 0 until rest.length()) orbit += rest.optJSONArray(i)?.optLong(3) ?: 0L
+        return JSONObject().put("total", stat.totalBytes).put("free", stat.availableBytes).put("orbit", orbit)
+    }
+
+    /** Long-press on Orbit's icon: straight to a new download or to Ask Orbit. */
+    private fun addShortcuts() {
+        fun item(id: String, label: String, icon: Int, view: String) = androidx.core.content.pm.ShortcutInfoCompat.Builder(this, id)
+            .setShortLabel(label)
+            .setIcon(androidx.core.graphics.drawable.IconCompat.createWithResource(this, icon))
+            .setIntent(Intent(this, MainActivity::class.java).setAction("dev.chethiya.orbit.VIEW.$view").putExtra(EXTRA_OPEN_VIEW, view)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+            .build()
+        try {
+            androidx.core.content.pm.ShortcutManagerCompat.setDynamicShortcuts(this, listOf(
+                item("ask", "Ask Orbit", R.drawable.ic_sc_ask, "search"),
+                item("new", "New download", R.drawable.ic_sc_download, "download")
+            ))
+        } catch (_: Exception) {}
+    }
+
     private fun toggleVaultItem(id: String, hide: Boolean): JSONObject {
+        if (hide) SmartIndex.forget(applicationContext, id)
         val path = findFileForId(id) ?: throw IllegalArgumentException("File not found.")
         val newPath = if (hide) OrbitEngine.moveToVault(applicationContext, path)
         else OrbitEngine.restoreFromVault(applicationContext, path)
