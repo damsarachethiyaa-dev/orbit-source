@@ -293,6 +293,23 @@ object OrbitEngine {
         return publishMedia(context, target)
     }
 
+    fun inVault(context: Context, path: String): Boolean = path.startsWith(vaultDir(context).path + File.separator)
+
+    /**
+     * Saves a finished copy made from a library item. A copy of a private item stays in the vault; anything else goes to
+     * the gallery. [file] is a temporary file that the caller may delete afterwards.
+     */
+    fun publishCopy(context: Context, file: File, sourceId: String): String {
+        val hidden = historyItem(context, sourceId)?.optBoolean("vault") == true
+        if (!hidden && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return publishMedia(context, file)
+        // Before Android 10 the gallery only finds files in a normal folder, so the copy has to move there.
+        val dir = if (hidden) vaultDir(context) else currentSaveDir(context).apply { mkdirs() }
+        var target = File(dir, file.name)
+        if (target.exists()) target = File(dir, "${System.currentTimeMillis()}_${file.name}")
+        try { file.copyTo(target) } catch (e: Exception) { target.delete(); throw e }
+        return if (hidden) target.path else publishMedia(context, target)
+    }
+
     fun publishMedia(context: Context, file: File): String {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), null, null)
@@ -535,6 +552,7 @@ object OrbitEngine {
             put("share_v", SHARE_RULES)
             if (files.isNotEmpty()) put("files", JSONArray(files))
             put("t", System.currentTimeMillis() / 1000L)
+            if (inVault(context, file)) put("vault", true)
         }
         next.put(item)
         for (i in 0 until minOf(arr.length(), 399)) {
@@ -597,11 +615,13 @@ object OrbitEngine {
         var directUrl: String = "",
         var imageUrls: List<String> = emptyList(),
         var shareReady: Boolean = true,
-        var stage: String = ""
+        var stage: String = "",
+        /** Made from a private item: its name and picture stay out of notifications and lists. */
+        val hidden: Boolean = false
     ) {
         fun toJson(): JSONObject = JSONObject().apply {
             put("id", id)
-            put("title", title)
+            put("title", if (hidden) "Private video" else title)
             put("site", site)
             put("url", url)
             put("thumb", thumb)
@@ -612,7 +632,7 @@ object OrbitEngine {
             put("percent", percent)
             put("speed", speed)
             put("eta", eta)
-            put("file", file)
+            put("file", if (hidden) "" else file)
             put("size", size)
             put("error", error)
             put("isImage", isImage)
@@ -830,6 +850,15 @@ object OrbitEngine {
     fun clearNotices(context: Context) { noticesFile(context).delete() }
 
     /** Removes one notice (swiped away in the page), matched by its download id and time. */
+    /** Everything the Updates list says about one item. */
+    @Synchronized
+    fun forgetNotices(context: Context, id: String) {
+        val next = JSONArray()
+        val a = readNotices(context)
+        for (i in 0 until a.length()) a.optJSONObject(i)?.let { if (it.optString("id") != id) next.put(it) }
+        if (next.length() != a.length()) try { noticesFile(context).writeText(next.toString()) } catch (_: Exception) {}
+    }
+
     @Synchronized
     fun removeNotice(context: Context, id: String, t: Long) {
         val a = readNotices(context)

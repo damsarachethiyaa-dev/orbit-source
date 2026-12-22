@@ -180,8 +180,8 @@ function animateOut(backdrop, panel) {
   const from = ghost.style.transform || "none";
   const a = ghost.animate(isPop
     ? [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "scale(.94)" }]
-    : [{ transform: from }, { transform: "translateY(105%)" }], { duration: isPop ? 110 : 150, easing: "cubic-bezier(.3,0,.8,.15)", fill: "forwards" });
-  ghostBd.animate([{ opacity: 1 }, { opacity: 0 }], { duration: isPop ? 110 : 150, fill: "forwards" });
+    : [{ transform: from }, { transform: "translateY(105%)" }], { duration: isPop ? 150 : 240, easing: isPop ? "cubic-bezier(.3,0,.8,.15)" : "cubic-bezier(.4,0,.9,.5)", fill: "forwards" });
+  ghostBd.animate([{ opacity: 1 }, { opacity: 0 }], { duration: isPop ? 150 : 240, fill: "forwards" });
   a.onfinish = () => ghostBd.remove();
   setTimeout(() => ghostBd.remove(), 400);
 }
@@ -249,7 +249,7 @@ function show(view, keepFilter) {
   if (view === "library" && !keepFilter) libFilter = { type: "all" };
   if (view !== "library") { vaultUnlocked = false; vaultAskedAuth = false; vaultResetting = false; vaultNewPin = ""; }      // the vault locks again as soon as you leave it
   curView = view; $("#coach").hidden = true;
-  if (!["settings", "search", "photosview", "notices", "account"].includes(view)) lastTab = view;
+  if (!["settings", "search", "photosview", "notices", "account", "space", "notifset"].includes(view)) lastTab = view;
   if (view !== "library") { apStop(); datePill.classList.remove("on"); }
   dockFlip(() => {
     document.body.dataset.view = view;
@@ -263,6 +263,8 @@ function show(view, keepFilter) {
   if (view === "notices") openNotices();
   if (view === "search") openAsk();
   if (view === "account") openAccount();
+  if (view === "space") openSpace();
+  if (view === "notifset") { loadSettings(); loadNotices(); stagger(document.getElementById("v-notifset"), ".st-label, .st-group"); }
 }
 const DOCK_EASE = "cubic-bezier(.2,.9,.25,1)", DOCK_MS = 360;
 const calmMotion = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -674,6 +676,8 @@ let historyAll = [], deviceAll = [], trashAll = [], libAll = [], libView = [];
 let libFilter = { type: "all" }, filterFrom = "library", mediaPerm = "none", deviceSig = "";
 const favs = new Set((() => { try { return JSON.parse(localStorage.getItem("orbit_favs") || "[]"); } catch { return []; } })());
 const saveFavs = () => { try { localStorage.setItem("orbit_favs", JSON.stringify([...favs])); } catch {} };
+const archived = new Set((() => { try { return JSON.parse(localStorage.getItem("orbit_archive") || "[]"); } catch { return []; } })());
+const saveArchived = () => { try { localStorage.setItem("orbit_archive", JSON.stringify([...archived])); } catch {} };
 const isPhotoE = e => e.quality === "image" || e.quality === "photo";
 const isAudioE = e => e.quality === "audio";
 const kindOf = e => isPhotoE(e) ? "photo" : isAudioE(e) ? "audio" : "video";
@@ -682,6 +686,8 @@ const siteOf = e => e.device ? "Earlier downloads" : (SITE_NAME[String(e.site ||
 const onAndroid = !!window.OrbitAndroid;
 const streamUrl = id => onAndroid ? "https://orbit.local/stream/" + id : "/api/stream/" + id;
 const thumbUrl = (id, s) => onAndroid ? `https://orbit.local/thumb/${id}?s=${s || 384}` : `/api/thumb/${id}?s=${s || 384}`;
+/* The file itself when the page can show it. Titles and content links often carry no extension, so only known exceptions are converted first. */
+const photoUrl = (e, s) => /\.(heic|heif|dng|avif|tiff?)$/i.test(String(e.file || "") + "|" + String(e.title || "")) || /\.(heic|heif|dng|avif|tiff?)$/i.test(String(e.file || "")) ? thumbUrl(e.id, s) : streamUrl(e.id);
 const longDur = s => { s = Math.floor(s || 0); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
 const fmtDay = t => { const d = new Date(t * 1000); return d.toLocaleDateString("en-US", d.getFullYear() === new Date().getFullYear() ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" }); };
 const fmtClock = t => new Date(t * 1000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
@@ -692,7 +698,7 @@ const QBANDS = { 2160: ["4K", e => e.height >= 2160], 1080: ["1080p", e => e.hei
 const monthKey = e => { const d = new Date((e.t || 0) * 1000); return d.getFullYear() + "-" + d.getMonth(); };
 const monthName = k => { const [y, m] = k.split("-").map(Number); return new Date(y, m, 1).toLocaleDateString("en-US", { month: "long", year: "numeric" }); };
 function filterTitle(f) {
-  return f.type === "ids" ? f.val : ({ fav: "Favorites", video: "Videos", photo: "Photos", audio: "Audio", share: "Share-ready", vault: "Vault", recent: "Recent", trash: "Trash", "site-device": "Earlier downloads", downloads: "Downloads", onthisday: "On this day" })[f.type]
+  return f.type === "ids" ? f.val : ({ fav: "Favorites", video: "Videos", photo: "Photos", audio: "Audio", share: "Share-ready", vault: "Vault", recent: "Recent", trash: "Trash", archive: "Archive", made: "Creations", "site-device": "Earlier downloads", downloads: "Downloads", onthisday: "On this day" })[f.type]
     || (f.type === "album" ? (albums.find(a => a.id === f.val) || {}).name || "Album" : f.type === "month" ? monthName(f.val) : f.type === "site" || f.type === "bucket" ? f.val : f.type === "by" ? `${f.val} ${f.year}` : f.type === "q" ? QBANDS[f.val][0] : "Photos");
 }
 function applyFilter(list) {
@@ -702,6 +708,9 @@ function applyFilter(list) {
   list = list.filter(e => !e.vault);
   const now = new Date();
   switch (f.type) {
+    case "all": return list.filter(e => !archived.has(e.id));
+    case "archive": return list.filter(e => archived.has(e.id));
+    case "made": return list.filter(e => !e.device && (siteOf(e) === "Edited" || /\((edited|cropped( \d+)?)\)$/.test(e.title || "")));
     case "fav": return list.filter(e => favs.has(e.id));
     case "video": case "photo": case "audio": return list.filter(e => kindOf(e) === f.type);
     case "share": return list.filter(e => e.share_ready === true);
@@ -1184,7 +1193,7 @@ function renderLib(force) {
   const lock = $("#vaultLockScreen");
   if (isVault && !vaultUnlocked) {
     resetGrid(); renderedSig = "";
-    lock.hidden = false; gridEl.hidden = true; $("#libCount").textContent = "Locked"; $("#libEmpty").hidden = true; $("#memories").hidden = true;
+    lock.hidden = false; gridEl.hidden = true; $("#libCount").textContent = "Locked"; $("#libEmpty").hidden = true; $("#memories").hidden = true; $("#askStrip").hidden = true;
     paintVaultLock();
     if (vaultHasPin && vaultCanAuth && !vaultAskedAuth && !vaultResetting) { vaultAskedAuth = true; api("/api/vault/auth", { purpose: "unlock" }).catch(() => {}); }
     return;
@@ -1209,7 +1218,7 @@ function renderLib(force) {
   const empty = !list.length;
   $("#libEmpty").hidden = !empty;
   if (empty) {
-    const t = { all: ["Your downloads will show up here", "Videos and photos you download with Orbit appear here."], fav: ["No favorites yet", "Tap the star on any photo or video to find it here."], vault: ["Your vault is empty", "Use Add to, then Private vault, to hide items from the phone gallery."], trash: ["Trash is empty", "Items you remove stay here for 30 days, then Android deletes them."] }[f.type] || ["Nothing here yet", "Items that match will show up here."];
+    const t = { all: ["Your downloads will show up here", "Videos and photos you download with Orbit appear here."], fav: ["No favorites yet", "Tap the star on any photo or video to find it here."], vault: ["Your vault is empty", `Use Add to, then Private vault, to hide items from ${onAndroid ? "the phone gallery" : "your library and folders"}.`], archive: ["Nothing archived", "Archived items leave the Photos page but stay in albums, search and here."], made: ["No creations yet", "Photos you edit in Orbit show up here."], trash: ["Trash is empty", "Items you remove stay here for 30 days, then Android deletes them."] }[f.type] || ["Nothing here yet", "Items that match will show up here."];
     $("#libEmptyTitle").textContent = t[0]; $("#libEmptySub").textContent = t[1];
     $("#libEmptyBtn").hidden = f.type !== "all";
   }
@@ -1250,7 +1259,8 @@ async function removeItems(items) {
     } catch (err) { toast(err.message || "Couldn't move to trash"); }
   }
   if (gone.length) {
-    gone.forEach(id => favs.delete(id)); saveFavs();
+    gone.forEach(id => { favs.delete(id); archived.delete(id); }); saveFavs(); saveArchived();
+    if (libFilter.type === "ids") libFilter = { ...libFilter, items: libFilter.items.filter(e => !gone.includes(e.id)) };
     await loadDevice(); await refreshHistory();
   }
   return gone;
@@ -1278,7 +1288,7 @@ const selItems = () => (libFilter.type === "trash" ? trashAll : libAll).filter(e
 function updateSelUi() {
   $("#selCount").textContent = sel.size;
   const bin = libFilter.type === "trash", vt = libFilter.type === "vault";
-  $('[data-sel="selVault"] span').textContent = bin || vt ? "Restore" : "Vault"; $('[data-sel="selDelete"] span').textContent = bin ? "Delete" : "Trash";
+  $('[data-sel="selVault"] span').textContent = bin || vt ? "Restore" : "Vault"; $('[data-sel="selDelete"] span').textContent = bin ? "Delete" : "Trash"; $('[data-sel="selArchive"] span').textContent = libFilter.type === "archive" ? "Unarchive" : "Archive";
   gridCells.forEach(c => c.classList.toggle("sel", sel.has(c.dataset.id)));
 }
 function enterSelect(id) { apStop(); selMode = true; document.body.classList.add("selecting"); $("#tbNormal").hidden = true; $("#tbSelect").hidden = false; if (id) sel.add(id); updateSelUi(); }
@@ -1518,7 +1528,7 @@ async function loadNotices() {
   $("#notifInfo").textContent = noticesOn ? "On. Android alerts you when a download finishes or fails." : "Off in Android settings. Tap to turn on.";
 }
 function paintBell() {
-  const unread = notices.filter(n => !n.read).length + (updateReady ? 1 : 0);
+  const unread = notices.filter(n => !n.read).length + (updateReady && cfg.notify_updates !== false ? 1 : 0);
   const el = $("#bellDot");
   const bellOld = el.textContent;
   el.hidden = !unread; el.textContent = unread > 9 ? "9+" : unread;
@@ -1599,7 +1609,7 @@ function bump(el) {
 function paintNotices() {
   paintLiveNotices();
   let html = "", group = "";
-  if (!noticesOn) html += `<button type="button" class="n-banner warn" data-act="perm"><b>Alerts are off</b><small>Tap to allow Orbit notifications in Android settings</small></button>`;
+  if (!noticesOn) html += `<button type="button" class="n-banner warn" data-act="perm"><b>Alerts are off</b><small>${onAndroid ? "Tap to allow Orbit notifications in Android settings" : "Click to turn on Windows notifications"}</small></button>`;
   if (updateReady) html += `<button type="button" class="n-banner" data-act="update"><b>Orbit update available</b><small>Tap to download and install</small></button>`;
   notices.slice(0, 60).forEach((n, i) => {
     const g = noticeGroup(n.t);
@@ -1623,7 +1633,7 @@ $("#nList").addEventListener("click", e => {
   const act = e.target.closest("[data-act]");
   if (act) {
     triggerHaptic();
-    if (act.dataset.act === "perm") api("/api/notices/settings", {}).catch(() => {});
+    if (act.dataset.act === "perm") api("/api/notices/settings", {}).then(() => loadNotices()).then(() => paintNotices()).catch(() => {});
     if (act.dataset.act === "update") { $("#updateBanner").hidden = false; if (/Install|Restart/.test($("#ubBtn").textContent)) applyUpdate(); else startUpdate(); show("library"); }
     return;
   }
@@ -1648,8 +1658,9 @@ async function openNotices() {
 const QNAMES = { best: "Best available", 2160: "4K (2160p)", 1440: "1440p", 1080: "1080p", 720: "720p", 480: "480p", audio: "Audio only (MP3)" };
 function applySettings(s) {
   if (s.smart !== undefined) $("#setSmart").checked = s.smart !== false;
+  $("#setNfDone").checked = s.notify_done !== false; $("#setNfFail").checked = s.notify_failed !== false; $("#setNfUpd").checked = s.notify_updates !== false;
   if (s.memories !== undefined) $("#setMemories").checked = s.memories !== false;
-  cfg = s;
+  cfg = s; paintBell();
   $("#setPath").textContent = s.save_dir;
   if (window.OrbitAndroid) {
     $("#setChange").hidden = true;
@@ -2093,10 +2104,8 @@ function showItem(i, o) {
     setNeighbour("#pgNext", vList[vIdx + 1]);
     if (k === "photo") {
       /* The original file, untouched, whenever the browser can show it. HEIC and the like are converted at up to 4096 px. */
-      const name = String(e.device ? e.title : e.file || "");
-      const src = /\.(jpe?g|png|webp|gif|bmp)$/i.test(name) ? streamUrl(e.id) : thumbUrl(e.id, 4096);
-      const full = new Image(); full.src = src;
-      full.decode().then(() => {
+      let src = photoUrl(e, 4096), full = new Image(); full.src = src;
+      full.decode().catch(() => { src = thumbUrl(e.id, 4096); full = new Image(); full.src = src; return full.decode(); }).then(() => {
         if (gen !== vGen) return;
         vPhoto.src = src; vPhoto.hidden = false;
         requestAnimationFrame(() => { if (gen === vGen) vPoster.hidden = true; });
@@ -2184,6 +2193,7 @@ async function openInAppPlayer(id) {
   const list = await refreshHistory();
   const one = list.find(x => x.id === id) || historyAll.find(x => x.id === id);
   if (!one) return toast("That file isn't there any more");
+  if (one.vault && !vaultUnlocked) return openFilter({ type: "vault" });      // from a notification or the queue: the PIN comes first
   const pool = list.filter(e => !!e.vault === !!one.vault);
   if (!pool.includes(one)) return openViewer([one], 0);      // an MP3 opens on its own; it isn't part of the photo library
   openViewer(pool, pool.indexOf(one));
@@ -2536,7 +2546,7 @@ $("#vShare").onclick = async () => { if (!vCur) return; triggerHaptic(); try { a
 $("#vConvert").onclick = () => {
   if (!vCur) return;
   const k = kindOf(vCur);
-  if (k === "photo") return openCrop();
+  if (k === "photo") return openEditor();
   if (k !== "video") return toast("MP3 files can't be edited here");
   openMenu(`<div class="sheet-handle"></div><div class="m-title">Edit</div>${mi("trim", '<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M8 8l12 10M8 16L20 6"/>', "Trim video")}${mi("conv", '<path d="M4 8h9M17 8h3M4 16h3M11 16h9"/><circle cx="15" cy="8" r="2"/><circle cx="9" cy="16" r="2"/>', "Convert or send a smaller copy")}`, "sheet-menu", key => {
     if (key === "trim") openTrim();
@@ -2577,8 +2587,9 @@ function showDetails() {
     ${row("Type", k === "photo" ? "Photo" : k === "audio" ? "Audio (MP3)" : "Video")}
     ${row("Size", fmtSize(e.size))}${row("Resolution", e.height ? e.height + "p" : "")}${row("Length", e.dur ? longDur(e.dur) : "")}${row("Codec", e.codec)}
     ${row("Location", e.vault ? "Private vault" : onAndroid ? "On this phone" : "On this PC")}
+    ${k === "photo" && !e.trashed ? `<div class="d-seen d-acts"><span>Inside this photo</span><div><button type="button" class="chip" data-k="text">Copy text</button></div></div>` : ""}
     ${seenIn(e)}
-    ${e.url ? `<div class="d-row link"><span>Link</span><b>${esc(e.url)}</b></div>` : ""}`, "sheet-menu");
+    ${e.url ? `<div class="d-row link"><span>Link</span><b>${esc(e.url)}</b></div>` : ""}`, "sheet-menu", key => { if (key === "text") readText(e); });
 }
 $("#vDate").onclick = showDetails;
 $("#vMore").onclick = () => {
@@ -2588,11 +2599,21 @@ $("#vMore").onclick = () => {
     ${k !== "photo" ? mi("speed", ICO.speed, "Playback speed") : ""}
     ${k === "video" && Native && Native.playerPip ? mi("pip", '<rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="11" width="7" height="6" rx="1"/>', "Small window") : ""}
     ${e.url ? mi("copy", '<path d="M9 9h11v11H9zM5 15V4h11"/>', "Copy link") : ""}
+    ${k === "photo" ? mi("text", '<path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M8 9h8M12 9v7"/>', "Copy text") : ""}
+    ${!e.vault ? mi("copyto", '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 10.5v5M9.5 13h5"/>', "Copy to folder") : ""}
+    ${!e.vault ? mi("arch", '<rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>', archived.has(e.id) ? "Unarchive" : "Archive") : ""}
+    ${k === "photo" ? mi("wall", '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 16l5-5 4 4 3-3 6 6"/>', "Use as wallpaper") : ""}
+    ${vList.some(x => kindOf(x) === "photo") ? mi("slides", '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.5l4.5 2.5-4.5 2.5z"/>', "Slideshow") : ""}
     ${mi("open", ICO.open, "Open with another app")}
     ${e.url ? mi("again", ICO.redo, "Download again") : ""}
     ${mi("vault", ICO.lock, e.vault ? "Restore to gallery" : "Move to private vault")}</div>`, "pop", key => {
     if (key === "info") showDetails();
     if (key === "pip") Native.playerPip();
+    if (key === "text") readText(e);
+    if (key === "copyto") copyToFolder([e.id]);
+    if (key === "wall") useAsWallpaper(e);
+    if (key === "slides") slides.open(vList, e);
+    if (key === "arch") { const on = !archived.has(e.id); setArchived([e], on); if (on ? libFilter.type === "all" : libFilter.type === "archive") afterRemoved(e.id); }
     if (key === "copy") api("/api/copy", { text: e.url }).then(() => toast("Link copied"));
     if (key === "speed") openSpeedMenu();
     if (key === "open") api("/api/open/" + e.id, {}).catch(err => toast(err.message || "Couldn't open"));
@@ -2609,7 +2630,8 @@ window.orbitBack = () => {
   if (!viewer.hidden) { closeViewer(); return true; }
   if (selMode) { exitSelect(); return true; }
   if (curView === "photosview") { backFade(() => show(pvFrom)); return true; }
-  if (curView === "settings") { backFade(() => show("account")); return true; }
+  if (curView === "settings" || curView === "space") { backFade(() => show("account")); return true; }
+  if (curView === "notifset") { backFade(() => show("settings")); return true; }
   if (curView === "search" && !$("#askHome").classList.contains("on") && $("#aiThread").children.length) { askReset(); return true; }
   if (curView === "account" || curView === "search" || curView === "notices") { backFade(() => show(lastTab)); return true; }
   if (curView === "library" && libFilter.type !== "all") { backFade(() => $("#filterBack").click()); return true; }
@@ -2742,7 +2764,7 @@ async function refreshVaultState() {
 function paintVaultLock() {
   const creating = !vaultHasPin || vaultResetting;
   $("#vaultLockTitle").textContent = creating ? (vaultNewPin ? "Enter the PIN again" : "Choose a vault PIN") : "Private vault";
-  $("#vaultLockDesc").textContent = creating ? "Pick 4 digits. Vault items are hidden from the phone gallery." : "Enter your PIN, or use your fingerprint.";
+  $("#vaultLockDesc").textContent = creating ? `Pick 4 digits. Vault items are hidden from ${onAndroid ? "the phone gallery" : "your library and folders"}.` : vaultCanAuth ? "Enter your PIN, or use your fingerprint." : "Enter your PIN.";
   $("#vaultBio").hidden = creating || !vaultCanAuth;
   $("#vaultForgot").hidden = creating || !vaultCanAuth;
 }
@@ -3061,7 +3083,8 @@ async function runTool(k) {
   if (k === "yt" || k === "ask") { show("search"); if (k === "yt") { askReset(); askYt = true; searchInput.placeholder = "Search YouTube"; searchInput.focus(); } }
   if (k === "album") { const al = await newAlbum([]); if (al) show("collections"); }
   if (k === "trim") pickFrom("video", "Choose a video to trim", (e, r) => { openViewer(libView, libView.indexOf(e), r); setTimeout(openTrim, 900); });
-  if (k === "crop") pickFrom("photo", "Choose a photo to crop", (e, r) => { openViewer(libView, libView.indexOf(e), r); setTimeout(openCrop, 900); });
+  if (k === "crop") pickFrom("photo", "Choose a photo to crop", (e, r) => { openViewer(libView, libView.indexOf(e), r); setTimeout(() => openEditor("crop"), 900); });
+  if (k === "edit") pickFrom("photo", "Choose a photo to edit", (e, r) => { openViewer(libView, libView.indexOf(e), r); setTimeout(() => openEditor(), 900); });
   if (k === "small") pickFrom("video", "Choose a video to make smaller", async e => { try { await api("/api/convert/" + e.id, { mode: "chat", title: e.title || "" }); toast("Making a smaller copy", { action: "View", onAction: () => show("download") }); poll(); } catch (err) { toast(err.message, { kind: "error" }); } });
 }
 $("#tools").addEventListener("click", e => { const b = e.target.closest("[data-tool]"); if (b) runTool(b.dataset.tool); });

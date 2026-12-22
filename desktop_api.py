@@ -2,6 +2,7 @@
 
 Imported by app.py in desktop mode only. app.py keeps link reading (/api/info), settings and updates.
 """
+import base64
 import ctypes
 import hashlib
 import json
@@ -124,10 +125,16 @@ def kind_of(path) -> str:
     return "photo" if ext in PHOTO else "audio" if ext in AUDIO else "video"
 
 
+def in_vault(path: Path) -> bool:
+    return os.path.normcase(str(path.parent)) == os.path.normcase(str(core.DATA / "vault"))
+
+
 def add_history(jid, title, site, path: Path, quality, thumb="", url="", first=True):
     entry = {"id": jid, "title": title or path.stem, "site": site, "path": str(path), "size": path.stat().st_size, "quality": quality, "thumb": thumb, "url": url, "t": int(time.time())}
     if kind_of(path) != "photo":
         entry.update(probe(path))
+    if in_vault(path):
+        entry["vault"] = True      # a copy made from a private item stays private
     with file_lock:
         store("history.json", ([entry] + [h for h in core.history() if h.get("id") != jid])[:2000])
     return entry
@@ -241,9 +248,15 @@ $t=[Windows.UI.Notifications.ToastNotification]::new($x); $t.Tag=$env:ORBIT_1; $
 """
 
 
-def toast(title: str, text: str, tag: str, picture: Path | None = None, file: Path | None = None):
+UNTOAST = r"""
+[void][Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]
+[Windows.UI.Notifications.ToastNotificationManager]::History.Remove($env:ORBIT_0,'orbit','Chethiya.Orbit')
+"""
+
+
+def toast(title: str, text: str, tag: str, picture: Path | None = None, file: Path | None = None, kind: str = "notify_done"):
     """A Windows notification. Clicking it opens the file. Nothing is shown while Orbit itself is in front."""
-    if sys.platform != "win32" or not core.settings().get("notify", True) or window_in_front():
+    if sys.platform != "win32" or not core.settings().get("notify", True) or not core.settings().get(kind, True) or window_in_front():
         return
     from xml.sax.saxutils import escape, quoteattr
     launch = f' activationType="protocol" launch={quoteattr(file.as_uri())}' if file else ""
@@ -286,7 +299,8 @@ def new_job(**kw) -> tuple[str, dict]:
 
 def public(jid, j) -> dict:
     return {**{k: j.get(k) for k in ("state", "stage", "percent", "speed", "eta", "file", "error", "title", "site", "thumb", "quality", "size", "url", "imageUrls")},
-            "id": jid, "isImage": j["type"] == "image", "count": len(j["imageUrls"]), "created": j["created"]}
+            "id": jid, "isImage": j["type"] == "image", "count": len(j["imageUrls"]), "created": j["created"],
+            **({"title": "Private video", "file": ""} if j.get("hidden") else {})}
 
 
 def remember():
@@ -344,7 +358,7 @@ def worker(jid, job):
         job.update(state="error", stage="", speed="", eta="", error=friendly(e))
         clean(jid)
         add_notice(jid, "error", job["title"] or "Download failed", job["error"], job["thumb"], job["url"])
-        toast("Download failed", f"{short_title(job['title'], 40, 'That link')}  ·  {job['error']}", jid)
+        toast("Download failed", f"{short_title(job['title'], 40, 'That link')}  ·  {job['error']}", jid, kind="notify_failed")
     finally:
         job["live"] = False
         remember()
@@ -656,7 +670,8 @@ def convert_worker(jid, job, src: Path, mode: str):
             title = f"{job['title'] or src.stem} ({tag})"
             add_history(jid, title, job["site"], out, "best")
             job.update(state="done", percent=100, stage="Saved as a new copy", path=str(out), file=out.name, size=out.stat().st_size, title=title)
-            toast("Copy saved", f"{short_title(title)}  ·  {size_text(job['size'])}", jid, thumb_file(jid, out, 720), out)
+            if not job.get("hidden"):
+                toast("Copy saved", f"{short_title(title)}  ·  {size_text(job['size'])}", jid, thumb_file(jid, out, 720), out)
     except Stopped:
         job.update(state="cancelled", stage="")
     except Exception as e:
@@ -694,6 +709,76 @@ def thumb_file(hid: str, src: Path, size: int) -> Path | None:
     except Exception:
         tmp.unlink(missing_ok=True)
         return None
+
+
+def free_name(folder: Path, stem: str, ext: str) -> Path:
+    out, n = folder / f"{stem}{ext}", 2
+    while out.exists():
+        out, n = folder / f"{stem} ({n}){ext}", n + 1
+    return out
+
+
+def cache_files() -> list:
+    folder = core.DATA / "thumbs"
+    return [f for f in folder.iterdir() if f.is_file()] if folder.is_dir() else []
+
+
+def fingerprint(path: Path) -> str:
+    """Whole small files, and the start, middle and end of big ones: enough to say two files of the same size are the same."""
+    size, h, step = path.stat().st_size, hashlib.sha256(), 1 << 20
+    h.update(str(size).encode())
+    with open(path, "rb") as f:
+        for at in ([0] if size <= 3 * step else [0, size // 2, size - step]):
+            f.seek(at)
+            h.update(f.read(3 * step if size <= 3 * step else step))
+    return h.hexdigest()[:32]
+
+
+def set_wallpaper(path: Path) -> bool:
+    return bool(sys.platform == "win32" and ctypes.windll.user32.SystemParametersInfoW(20, 0, str(path), 3))
+
+
+# Windows' own text recognition. It runs on this PC; the picture goes nowhere.
+OCR = """
+$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType = WindowsRuntime]
+$task = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+function Wait-Op($op, $type) { $t = $task.MakeGenericMethod($type).Invoke($null, @($op)); $t.Wait(); $t.Result }
+$file = Wait-Op ([Windows.Storage.StorageFile]::GetFileFromPathAsync($env:ORBIT_0)) ([Windows.Storage.StorageFile])
+$stream = Wait-Op ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$decoder = Wait-Op ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bitmap = Wait-Op ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+if (-not $engine) { exit 3 }
+$result = Wait-Op ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+($result.Lines | ForEach-Object { $_.Text }) -join "`n"
+"""
+
+
+def read_text(src: Path) -> str:
+    from PIL import Image, ImageOps
+    if sys.platform != "win32":
+        raise ValueError("Reading text needs Windows 10 or newer.")
+    tmp = core.DATA / f"read-{secrets.token_hex(4)}.png"
+    try:
+        with Image.open(src) as im:
+            im = ImageOps.exif_transpose(im).convert("RGB")
+            im.thumbnail((2600, 2600))
+            if max(im.size) < 1000:      # small print reads better enlarged
+                im = im.resize((im.width * 2, im.height * 2), Image.LANCZOS)
+            im.save(tmp, "PNG", compress_level=1)
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", OCR], env={**os.environ, "ORBIT_0": str(tmp)},
+                           creationflags=NO_WINDOW, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    finally:
+        tmp.unlink(missing_ok=True)
+    if r.returncode == 3:
+        raise ValueError("Windows has no text recognition for your language. Add a language pack in Windows settings.")
+    if r.returncode:
+        raise ValueError("Windows couldn't read this photo.")
+    return r.stdout.decode("utf-8", "replace").strip()
 
 
 # ------------------------------------------------------------------ vault PIN
@@ -803,7 +888,7 @@ def install(module):
     def convert(hid, mode):
         src = path_of(hid)
         e = next((h for h in core.history() if h.get("id") == hid), {})
-        jid, job = new_job(quality="convert", title=str(body().get("title") or e.get("title") or src.stem), site=e.get("site", ""), thumb=e.get("thumb", ""), live=True)
+        jid, job = new_job(quality="convert", title=str(body().get("title") or e.get("title") or src.stem), site=e.get("site", ""), thumb="" if in_vault(src) else e.get("thumb", ""), live=True, hidden=in_vault(src))
         threading.Thread(target=convert_worker, args=(jid, job, src, mode), daemon=True).start()
         return jsonify(ok=True, id=jid)
 
@@ -820,13 +905,118 @@ def install(module):
             box = (round(x * im.width), round(y * im.height), round(min(1, x + w) * im.width), round(min(1, y + h) * im.height))
             if box[2] - box[0] < 8 or box[3] - box[1] < 8:
                 return fail("That crop is too small.")
-            out, n = src.with_name(f"{src.stem} (cropped).jpg"), 2
-            while out.exists():
-                out, n = src.with_name(f"{src.stem} (cropped {n}).jpg"), n + 1
+            out = free_name(src.parent, f"{src.stem} (cropped)", ".jpg")
             im.crop(box).convert("RGB").save(out, "JPEG", quality=95)
         hid = uuid.uuid4().hex[:12]
-        add_history(hid, f"{b.get('title') or 'Photo'} (cropped)", "Orbit", out, "photo")
+        add_history(hid, f"{b.get('title') or 'Photo'} (cropped)", "Edited", out, "photo")
         return jsonify(ok=True, id=hid)
+
+    # ---- the photo editor sends its picture in pieces
+    @app.post("/api/edit/part")
+    def d_edit_part():
+        b = body()
+        key, n = str(b.get("key") or ""), int(b.get("n") or 0)
+        if not re.fullmatch(r"[a-z0-9]{6,20}", key) or not 0 <= n < 400:
+            return fail("That edit couldn't be saved.")
+        try:
+            data = base64.b64decode(str(b.get("data") or ""), validate=True)
+        except ValueError:
+            return fail("That edit couldn't be saved.")
+        folder = core.DATA / "edits"
+        folder.mkdir(exist_ok=True)
+        if n == 0:
+            for old in folder.glob("*.part"):
+                if time.time() - old.stat().st_mtime > 3600:
+                    old.unlink(missing_ok=True)
+        with open(folder / f"{key}.part", "wb" if n == 0 else "ab") as f:
+            f.write(data)
+        return ok()
+
+    @app.post("/api/edit/save")
+    def d_edit_save():
+        from PIL import Image
+        b = body()
+        key = str(b.get("key") or "")
+        tmp = core.DATA / "edits" / f"{key}.part"
+        if not re.fullmatch(r"[a-z0-9]{6,20}", key) or not tmp.is_file():
+            return fail("That edit couldn't be saved.")
+        try:
+            src = path_of(str(b.get("id")))
+            if tmp.stat().st_size != int(b.get("size") or 0):
+                return fail("Part of the photo was lost. Please try again.")
+            try:
+                with Image.open(tmp) as im:
+                    good = im.format == "JPEG"
+                    im.verify()
+            except Exception:
+                good = False
+            if not good:
+                return fail("That edit couldn't be saved.")
+            out = free_name(src.parent, f"{src.stem} (edited)", ".jpg")
+            shutil.move(tmp, out)
+        finally:
+            tmp.unlink(missing_ok=True)
+        hid = uuid.uuid4().hex[:12]
+        add_history(hid, f"{b.get('title') or 'Photo'} (edited)", "Edited", out, "photo")
+        return jsonify(ok=True, id=hid)
+
+    # ---- viewer extras
+    @app.post("/api/copy-to")
+    def d_copy_to():
+        b = body()
+        folder = Path(str(b.get("folder") or ""))
+        if not folder.is_absolute() or not folder.is_dir():
+            return fail("That folder isn't there any more.")
+        files = [path_of(str(i)) for i in (b.get("ids") or [])[:500]]
+        for f in files:
+            shutil.copy2(f, free_name(folder, f.stem, f.suffix))
+        return jsonify(ok=True, copied=len(files))
+
+    @app.post("/api/wallpaper/<hid>")
+    def d_wallpaper(hid):
+        from PIL import Image, ImageOps
+        src = path_of(hid)
+        if kind_of(src) != "photo":
+            return fail("Only photos can be a desktop background.")
+        # Windows keeps pointing at the file, so it gets its own copy.
+        out = core.DATA / "wallpaper.jpg"
+        with Image.open(src) as im:
+            ImageOps.exif_transpose(im).convert("RGB").save(out, "JPEG", quality=95)
+        return ok() if set_wallpaper(out) else fail("Windows didn't accept that picture.")
+
+    @app.get("/api/text/<hid>")
+    def d_text(hid):
+        src = path_of(hid)
+        if kind_of(src) != "photo":
+            return fail("Only photos can be read.")
+        try:
+            return jsonify(text=read_text(src))
+        except ValueError as e:
+            return fail(str(e))
+        except subprocess.TimeoutExpired:
+            return fail("Reading this photo took too long.")
+
+    @app.post("/api/prints")
+    def d_prints():
+        out = {}
+        for i in (body().get("ids") or [])[:400]:
+            try:
+                out[str(i)] = fingerprint(path_of(str(i)))
+            except Exception:
+                pass
+        return jsonify(prints=out)
+
+    @app.post("/api/cache/clear")
+    def d_cache_clear():
+        freed = 0
+        for f in cache_files():
+            try:
+                size = f.stat().st_size
+                f.unlink()
+                freed += size
+            except OSError:
+                pass
+        return jsonify(ok=True, freed=freed)
 
     # ---- library
     @app.get("/api/history")
@@ -878,6 +1068,13 @@ def install(module):
         shutil.move(str(p), str(target))
         with file_lock:
             store("history.json", [{**x, "path": str(target), "vault": hide} if x.get("id") == hid else x for x in core.history()])
+            if hide:      # its name and picture also leave the Updates list, the finished downloads and Windows' own list
+                store("notices.json", [n for n in load("notices.json", []) if n["id"] != hid])
+        if hide:
+            if core.jobs.get(hid, {}).get("state") == "done":
+                core.jobs.pop(hid, None)
+            if sys.platform == "win32" and core.settings().get("notify", True):
+                ps(UNTOAST, hid[:60])
         if hid in core.jobs:
             core.jobs[hid]["path"] = str(target)
 
@@ -963,7 +1160,7 @@ def install(module):
             folder = folder.parent
         use = shutil.disk_usage(folder)
         mine = sum(e.get("size") or 0 for e in core.history()) + sum(r[3] for r in scan_folder())
-        return jsonify(total=use.total, free=use.free, orbit=mine)
+        return jsonify(total=use.total, free=use.free, orbit=mine, cache=sum(f.stat().st_size for f in cache_files()))
 
     # ---- notices
     @app.get("/api/notices")

@@ -44,7 +44,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const say = (sel, text) => { const e = q(sel); if (e) e.textContent = text; };
   const row = id => q(id)?.closest(".st-row");
   [row("#setSmart"), q("#rowAiKey"), q("#rowAiLib"), row("#setWifiOnly"), q("#setBatteryCard"), row("#setPip"), q("#rowMemories"), q("#rowAccounts"), q("#setFixSound"), row("#setAutoplay")].forEach(e => { if (e) e.style.display = "none"; });
-  all(".st-label").forEach(l => { const g = l.nextElementSibling; if (g && g.classList.contains("st-group") && ![...g.children].some(c => c.style.display !== "none")) l.style.display = g.style.display = "none"; });
+  all(".st-label").forEach(l => { const g = l.nextElementSibling; if (g && g.classList.contains("st-group") && g.children.length && ![...g.children].some(c => c.style.display !== "none")) l.style.display = g.style.display = "none"; });
   all('[data-filter="trash"]').forEach(e => { e.style.display = "none"; });
   say("#askSub", "Ask in your own words: names, sites, dates, sizes. Everything is searched on this PC.");
   say("#setClear small", "Saved files stay on your PC"); say("#libEmptySub", "Everything you download is saved on this PC."); say("#vaultLockDesc", "Enter your 4-digit PIN. Vault items are moved out of your Orbit folder.");
@@ -124,7 +124,7 @@ document.addEventListener("DOMContentLoaded", () => {
   addEventListener("keydown", e => {
     const typing = /INPUT|TEXTAREA|SELECT/.test(e.target.tagName) && e.target.type !== "checkbox";
     if (e.key === "Escape") { if (window.winFull) window.setWinFull(false); else if (typing) e.target.blur(); else window.orbitBack(); return; }
-    if (typing) return;
+    if (typing || window.overlayOpen()) return;
     if (!viewer.hidden) {
       const play = isPlayable(vCur), k = e.key;
       if (k === " " && play) q("#vPlay").click(); else if (k === "ArrowRight") e.shiftKey || !play ? go(1) : skipBy(5000); else if (k === "ArrowLeft") e.shiftKey || !play ? go(-1) : skipBy(-5000);
@@ -138,7 +138,7 @@ document.addEventListener("DOMContentLoaded", () => {
     else if (e.key === "F11") { e.preventDefault(); window.setWinFull(!window.winFull); }
   });
   addEventListener("paste", e => {
-    if (/INPUT|TEXTAREA/.test(e.target.tagName) || !viewer.hidden) return;
+    if (/INPUT|TEXTAREA/.test(e.target.tagName) || !viewer.hidden || window.overlayOpen()) return;
     const u = normalizeUrl(e.clipboardData.getData("text") || ""); if (!u) return;
     show("download"); q("#url").value = u; fetchInfo();
   });

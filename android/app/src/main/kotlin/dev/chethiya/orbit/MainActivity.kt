@@ -61,6 +61,9 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_OPEN_ID = "orbit_open_id"
         const val EXTRA_OPEN_VIEW = "orbit_open_view"
         private const val UPDATE_CHANNEL_ID = "orbit_updates_channel"
+        private val NOTIFY_KEYS = listOf("notify_done", "notify_failed", "notify_updates")
+        /** Where Android lets an app add photos and videos without asking. */
+        private val FOLDER = Regex("(Pictures|DCIM|Movies)/[^\\\\:*?\"<>|]{1,80}")
     }
 
     /** Only ids Orbit itself generates, since other apps can also start this activity. */
@@ -73,7 +76,7 @@ class MainActivity : AppCompatActivity() {
 
     /** One Android notification per new version, so it never nags. */
     private fun notifyUpdateOnce(version: String) {
-        if (version.isBlank() || prefs().getString("update_notified", "") == version) return
+        if (version.isBlank() || !prefs().getBoolean("notify_updates", true) || prefs().getString("update_notified", "") == version) return
         prefs().edit().putString("update_notified", version).apply()
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -740,6 +743,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
         @JavascriptInterface fun viewerOpen(open: Boolean) { runOnUiThread { orbitPlayer.setViewerOpen(open) } }
+        /** The slideshow keeps the screen on while it plays. */
+        @JavascriptInterface fun keepAwake(on: Boolean) { runOnUiThread { if (on) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) } }
         @JavascriptInterface fun playerPlay() { runOnUiThread { orbitPlayer.play() } }
         @JavascriptInterface fun playerPause() { runOnUiThread { orbitPlayer.pause() } }
         @JavascriptInterface fun playerSeek(ms: Double, scrubbing: Boolean) { runOnUiThread { orbitPlayer.seek(ms.toLong(), scrubbing) } }
@@ -900,6 +905,14 @@ class MainActivity : AppCompatActivity() {
             path == "/api/media/restore" -> restoreDeviceMedia(jsonIds(body))
             path == "/api/media/purge" -> trashDeviceMedia(jsonIds(body), true)
             path == "/api/media/vault" -> hideDeviceMedia(jsonIds(body))
+            path == "/api/edit/part" -> saveEditPart(body)
+            path == "/api/edit/save" -> saveEdit(body)
+            path == "/api/folders" -> photoFolders()
+            path == "/api/copy-to" -> copyToFolder(jsonIds(body), body.optString("folder"))
+            path.startsWith("/api/wallpaper/") -> useAsWallpaper(path.removePrefix("/api/wallpaper/"))
+            path.startsWith("/api/text/") -> readTextIn(path.removePrefix("/api/text/"))
+            path == "/api/prints" -> filePrints(jsonIds(body))
+            path == "/api/cache/clear" -> { var freed = 0L; cacheFiles().forEach { val n = it.length(); if (it.delete()) freed += n }; JSONObject().put("freed", freed) }
             path == "/api/share-many" -> { shareMany(jsonIds(body)); JSONObject().put("ok", true) }
             path.startsWith("/api/share/") -> {
                 val id = path.removePrefix("/api/share/")
@@ -975,6 +988,7 @@ class MainActivity : AppCompatActivity() {
             put("subtitles", prefs().getBoolean("subtitles", false))
             put("smart", prefs().getBoolean("smart", true))
             put("memories", prefs().getBoolean("memories", true))
+            NOTIFY_KEYS.forEach { put(it, prefs().getBoolean(it, true)) }
             put("version", BuildConfig.VERSION_NAME)
             put("build", if (BuildConfig.DEBUG) "Review build" else "Release build")
             put("yt_dlp", OrbitEngine.ytDlpVersion)
@@ -1001,6 +1015,7 @@ class MainActivity : AppCompatActivity() {
         if (body.has("audio_format")) edit.putString("audio_format", if (body.optString("audio_format") == "m4a") "m4a" else "mp3")
         if (body.has("smart")) edit.putBoolean("smart", body.optBoolean("smart", true))
         if (body.has("memories")) edit.putBoolean("memories", body.optBoolean("memories", true))
+        NOTIFY_KEYS.forEach { if (body.has(it)) edit.putBoolean(it, body.optBoolean(it, true)) }
         if (body.has("subtitles")) edit.putBoolean("subtitles", body.optBoolean("subtitles", false))
         if (body.has("save_dir")) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -1681,7 +1696,7 @@ class MainActivity : AppCompatActivity() {
         for (i in 0 until h.length()) orbit += h.optJSONObject(i)?.optLong("size") ?: 0L
         val rest = if (mediaPermissionState() == "none") JSONArray() else MediaLibrary.list(applicationContext, h)
         for (i in 0 until rest.length()) orbit += rest.optJSONArray(i)?.optLong(3) ?: 0L
-        return JSONObject().put("total", stat.totalBytes).put("free", stat.availableBytes).put("orbit", orbit)
+        return JSONObject().put("total", stat.totalBytes).put("free", stat.availableBytes).put("orbit", orbit).put("cache", cacheFiles().sumOf { it.length() })
     }
 
     /** Long-press on Orbit's icon: straight to a new download or to Ask Orbit. */
@@ -1717,6 +1732,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
         OrbitEngine.writeHistory(applicationContext, arr)
+        if (hide) {   // its name and picture also leave the notifications, the Updates list and the finished downloads
+            OrbitEngine.forgetNotices(applicationContext, id)
+            (getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager).cancel(DownloadService.notifIdFor(id))
+            OrbitEngine.jobsById[id]?.takeIf { it.state == "done" }?.let { OrbitEngine.jobsById.remove(id); OrbitEngine.activeJobs.remove(it) }
+        }
         OrbitEngine.jobsById[id]?.file = newPath
         return JSONObject().put("ok", true)
     }
@@ -1830,10 +1850,154 @@ class MainActivity : AppCompatActivity() {
         try {
             val newId = UUID.randomUUID().toString().substring(0, 8)
             val size = tmp.length()
-            val saved = OrbitEngine.publishMedia(applicationContext, tmp)
+            val saved = OrbitEngine.publishCopy(applicationContext, tmp, id)
             OrbitEngine.addHistoryItem(applicationContext, id = newId, title = "$name (edited)", site = "Edited", thumb = "", quality = "image", file = saved, size = size)
             return JSONObject().put("id", newId)
         } finally { tmp.delete() }
+    }
+
+    /* ---------------- photo editor: the finished picture arrives in pieces, because the page can only send text ---------------- */
+    private fun editFile(key: String): File {
+        if (!Regex("[a-z0-9]{6,20}").matches(key)) throw IllegalArgumentException("That edit couldn't be saved.")
+        return File(File(cacheDir, "edits").apply { mkdirs() }, "$key.part")
+    }
+    private fun saveEditPart(body: JSONObject): JSONObject {
+        val n = body.optInt("n", -1)
+        if (n !in 0..399) throw IllegalArgumentException("That edit couldn't be saved.")
+        val f = editFile(body.optString("key"))
+        if (n == 0) f.parentFile?.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 3_600_000 }?.forEach { it.delete() }
+        FileOutputStream(f, n > 0).use { it.write(android.util.Base64.decode(body.optString("data"), android.util.Base64.DEFAULT)) }
+        return JSONObject().put("ok", true)
+    }
+    private fun saveEdit(body: JSONObject): JSONObject {
+        val part = editFile(body.optString("key"))
+        val name = body.optString("title").substringBeforeLast('.').ifBlank { "Photo" }
+        val out = File(File(cacheDir, "convert").apply { mkdirs() }, "${OrbitEngine.safeName(name, "photo")} (edited) ${System.currentTimeMillis() % 100000}.jpg")
+        try {
+            if (part.length() == 0L || part.length() != body.optLong("size")) throw IllegalArgumentException("Part of the photo was lost. Please try again.")
+            val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(part.path, o)
+            if (o.outMimeType != "image/jpeg" || !part.renameTo(out)) throw IllegalArgumentException("That edit couldn't be saved.")
+            val newId = UUID.randomUUID().toString().substring(0, 8)
+            val size = out.length()
+            val saved = OrbitEngine.publishCopy(applicationContext, out, body.optString("id"))
+            OrbitEngine.addHistoryItem(applicationContext, id = newId, title = "$name (edited)", site = "Edited", thumb = "", quality = "image", file = saved, size = size)
+            return JSONObject().put("id", newId)
+        } finally { part.delete(); out.delete() }
+    }
+
+    /* ---------------- viewer extras ---------------- */
+    private fun openForRead(path: String): java.io.InputStream? = if (path.startsWith("content://")) contentResolver.openInputStream(Uri.parse(path)) else java.io.FileInputStream(path)
+
+    /** Folders that already hold photos or videos, busiest first. Android lets apps add to these without asking. */
+    private fun photoFolders(): JSONObject {
+        val count = HashMap<String, Int>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && mediaPermissionState() != "none") {
+            for (uri in listOf(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, MediaStore.Video.Media.EXTERNAL_CONTENT_URI))
+                contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.RELATIVE_PATH), null, null, null)?.use { c ->
+                    while (c.moveToNext()) { val p = c.getString(0)?.trim('/') ?: continue; if (FOLDER.matches(p) && !p.endsWith("/Orbit")) count[p] = (count[p] ?: 0) + 1 }
+                }
+        }
+        // Pictures/Trip and Movies/Trip are one folder to the person choosing.
+        val names = count.entries.sortedByDescending { it.value }.map { it.key }.distinctBy { it.substringAfterLast('/').lowercase() }.take(12)
+        return JSONObject().put("folders", JSONArray(names))
+    }
+
+    private fun copyToFolder(ids: List<String>, folder: String): JSONObject {
+        val dir = folder.trim().trim('/')
+        if (!FOLDER.matches(dir) || dir.split('/').any { it.isBlank() || it.startsWith(".") }) throw IllegalArgumentException("That folder can't be used.")
+        var copied = 0
+        for (path in ids.flatMap { allPathsFor(it) }) {
+            val from = if (path.startsWith("content://")) Uri.parse(path) else null
+            val name = from?.let { u -> contentResolver.query(u, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } } ?: File(path).name
+            val mime = from?.let { contentResolver.getType(it) } ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
+            val sub = dir.substringAfter('/')
+            val (collection, target) = when {
+                mime.startsWith("image/") -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI to if (dir.startsWith("Movies/")) "Pictures/$sub" else dir
+                mime.startsWith("video/") -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI to if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q && dir.startsWith("Pictures/")) "Movies/$sub" else dir   // Android 10 keeps videos out of Pictures
+                mime.startsWith("audio/") -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI to "Music/$sub"
+                else -> throw IllegalArgumentException("This kind of file can't be copied there.")
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val to = contentResolver.insert(collection, android.content.ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, name); put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, target); put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }) ?: throw IllegalArgumentException("Android didn't allow that folder.")
+                try {
+                    val input = openForRead(path) ?: throw IllegalArgumentException("File not found on device.")
+                    input.use { i -> (contentResolver.openOutputStream(to) ?: throw IllegalArgumentException("Android didn't allow that folder.")).use { i.copyTo(it) } }
+                    contentResolver.update(to, android.content.ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+                } catch (e: Exception) { contentResolver.delete(to, null, null); throw e }
+            } else {
+                @Suppress("DEPRECATION") val d = File(android.os.Environment.getExternalStorageDirectory(), target).apply { mkdirs() }
+                var out = File(d, name); var n = 2
+                while (out.exists()) out = File(d, "${name.substringBeforeLast('.')} (${n++}).${name.substringAfterLast('.', "")}")
+                (openForRead(path) ?: throw IllegalArgumentException("File not found on device.")).use { i -> FileOutputStream(out).use { i.copyTo(it) } }
+                android.media.MediaScannerConnection.scanFile(this, arrayOf(out.path), null, null)
+            }
+            copied++
+        }
+        if (copied == 0) throw IllegalArgumentException("File not found on device.")
+        return JSONObject().put("copied", copied)
+    }
+
+    /** Android's own "Set as" screen: home screen, lock screen or a contact, with its own cropping. */
+    private fun useAsWallpaper(id: String): JSONObject {
+        val path = findFileForId(id) ?: throw IllegalArgumentException("That photo isn't on this device any more.")
+        val uri = OrbitEngine.mediaUri(this, path)
+        val intent = Intent(Intent.ACTION_ATTACH_DATA).apply {
+            addCategory(Intent.CATEGORY_DEFAULT)
+            setDataAndType(uri, contentResolver.getType(uri) ?: "image/*")
+            putExtra("mimeType", contentResolver.getType(uri) ?: "image/*")
+            clipData = ClipData.newRawUri("", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runOnUiThread { try { startActivity(Intent.createChooser(intent, "Use as")) } catch (_: Exception) { Toast.makeText(this, "No app here can set a wallpaper", Toast.LENGTH_SHORT).show() } }
+        return JSONObject().put("ok", true)
+    }
+
+    /** All the words in one photo, read at full size on the phone when asked. */
+    private fun readTextIn(id: String): JSONObject {
+        val path = findFileForId(id) ?: throw IllegalArgumentException("That photo isn't on this device any more.")
+        val bytes = MediaLibrary.thumbnail(applicationContext, id, path, 2600) ?: throw IllegalArgumentException("Couldn't read that photo.")
+        val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: throw IllegalArgumentException("Couldn't read that photo.")
+        val reader = com.google.mlkit.vision.text.TextRecognition.getClient(com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS)
+        try {
+            val r = com.google.android.gms.tasks.Tasks.await(reader.process(com.google.mlkit.vision.common.InputImage.fromBitmap(bmp, 0)), 30, TimeUnit.SECONDS)
+            // Top to bottom, as it reads on the picture.
+            return JSONObject().put("text", r.textBlocks.sortedBy { it.boundingBox?.top ?: 0 }.joinToString("\n") { it.text })
+        } finally { reader.close(); bmp.recycle() }
+    }
+
+    /** Start, middle and end of each file: enough to say two files of the same size are the same. */
+    private fun filePrints(ids: List<String>): JSONObject {
+        val out = JSONObject(); val step = 1 shl 20
+        for (id in ids.take(400)) try {
+            val path = findFileForId(id) ?: continue
+            val sha = java.security.MessageDigest.getInstance("SHA-256")
+            val pfd = if (path.startsWith("content://")) contentResolver.openFileDescriptor(Uri.parse(path), "r") else android.os.ParcelFileDescriptor.open(File(path), android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+            (pfd ?: continue).use { p ->
+                java.io.FileInputStream(p.fileDescriptor).channel.use { ch ->
+                    val size = ch.size(); sha.update(size.toString().toByteArray())
+                    val spots = if (size <= 3L * step) listOf(0L) else listOf(0L, size / 2, size - step)
+                    val want = if (size <= 3L * step) size.toInt() else step
+                    for (at in spots) {
+                        val b = java.nio.ByteBuffer.allocate(want); var pos = at
+                        while (b.hasRemaining()) { val n = ch.read(b, pos); if (n < 0) break; pos += n }
+                        b.flip(); sha.update(b)
+                    }
+                }
+            }
+            out.put(id, sha.digest().take(16).joinToString("") { "%02x".format(it) })
+        } catch (_: Exception) {}
+        return JSONObject().put("prints", out)
+    }
+
+    /** Previews, and leftovers more than an hour old. Everything here can be made again. */
+    private fun cacheFiles(): List<File> {
+        val old = System.currentTimeMillis() - 3_600_000
+        return File(cacheDir, "thumbs").listFiles().orEmpty().filter { it.isFile } +
+            listOf("convert", "edits", "imports").flatMap { File(cacheDir, it).listFiles().orEmpty().filter { f -> f.isFile && f.lastModified() < old } }
     }
 
     /* ---------------- picture-in-picture ---------------- */

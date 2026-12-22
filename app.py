@@ -23,7 +23,7 @@ from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
 import updater  # Windows in-app updater helper
 
-APP_VERSION = "1.0.35"
+APP_VERSION = "1.0.36"
 GITHUB_REPO = "damsarachethiyaa-dev/orbit"
 
 DESKTOP = os.environ.get("ORBIT_DESKTOP") == "1"
@@ -1020,6 +1020,9 @@ def set_settings():
         s["default_quality"] = body["default_quality"]
     if "auto_download" in body:
         s["auto_download"] = bool(body["auto_download"])
+    for key in ("notify_done", "notify_failed", "notify_updates"):
+        if key in body:
+            s[key] = bool(body[key])
     if body.get("audio_format") in ("mp3", "m4a"):
         s["audio_format"] = body["audio_format"]
     if "subtitles" in body:

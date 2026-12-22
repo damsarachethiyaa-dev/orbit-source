@@ -32,6 +32,7 @@
       <span class="tb-gap"></span>
       <button type="button" class="tb-btn" id="selShare" aria-label="Share"><svg viewBox="0 0 24 24" class="fill"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81 1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9c-1.66 0-3 1.34-3 3s1.34 3 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65 0 1.61 1.31 2.92 2.92 2.92 1.61 0 2.92-1.31 2.92-2.92s-1.31-2.92-2.92-2.92z"/></svg></button>
       <button type="button" class="tb-btn" id="selAlbum" aria-label="Add to album"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+      <button type="button" class="tb-btn" id="selArchive" aria-label="Archive"></button>
       <button type="button" class="tb-btn" id="selVault" aria-label="Vault"><svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></button>
       <button type="button" class="tb-btn" id="selDelete" aria-label="Delete"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
     </div>
@@ -87,7 +88,7 @@
         </div>
       </div>
 
-      <div class="tools" id="tools"><button type="button" class="tool" data-tool="mp3"><svg viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg><span>Link to MP3</span></button><button type="button" class="tool" data-tool="yt"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="4"/><path d="M10 9.5l5 2.5-5 2.5z"/></svg><span>Find on YouTube</span></button><button type="button" class="tool" data-tool="trim"><svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.5 8L20 18M8.5 16L20 6"/></svg><span>Trim a video</span></button><button type="button" class="tool" data-tool="crop"><svg viewBox="0 0 24 24"><path d="M7 2v15h15M2 7h15v15"/></svg><span>Crop a photo</span></button><button type="button" class="tool" data-tool="small"><svg viewBox="0 0 24 24"><path d="M4 14h6v6m10-10h-6V4m0 6 7-7M10 14l-7 7"/></svg><span>Smaller copy</span></button><button type="button" class="tool" data-tool="album"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="15" rx="3"/><path d="M7 2.5h10M12 10.5v6M9 13.5h6"/></svg><span>New album</span></button></div>
+      <div class="tools" id="tools"><button type="button" class="tool" data-tool="mp3"><svg viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg><span>Link to MP3</span></button><button type="button" class="tool" data-tool="yt"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="4"/><path d="M10 9.5l5 2.5-5 2.5z"/></svg><span>Find on YouTube</span></button><button type="button" class="tool" data-tool="trim"><svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.5 8L20 18M8.5 16L20 6"/></svg><span>Trim a video</span></button><button type="button" class="tool" data-tool="edit"><svg viewBox="0 0 24 24"><path d="M4 20l1-5L16 4l4 4L9 19zM14 6l4 4"/></svg><span>Edit photo</span></button><button type="button" class="tool" data-tool="small"><svg viewBox="0 0 24 24"><path d="M4 14h6v6m10-10h-6V4m0 6 7-7M10 14l-7 7"/></svg><span>Smaller copy</span></button><button type="button" class="tool" data-tool="album"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="15" rx="3"/><path d="M7 2.5h10M12 10.5v6M9 13.5h6"/></svg><span>New album</span></button></div>
 
       <!-- Clipboard Auto-Detect Banner -->
       <div class="clip" id="clip" hidden>
@@ -301,14 +302,17 @@
       <div class="sec-head"><h2>Quality</h2></div>
       <div class="hrail circles" id="qualRail"></div>
       <h3 class="other-title">Other collections</h3>
-      <div class="other-grid">
+      <div class="other-grid" id="otherGrid">
         <button type="button" class="other-item" data-filter="fav"><svg viewBox="0 0 24 24"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></svg><span>Favorites</span></button>
         <button type="button" class="other-item" data-filter="video"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 8.5l5.5 3.5-5.5 3.5z"/></svg><span>Videos</span></button>
         <button type="button" class="other-item" data-filter="photo"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="9" r="1.7"/><path d="M21 16l-5.5-5.5L5 21"/></svg><span>Photos</span></button>
         <button type="button" class="other-item" data-filter="recent"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Recently added</span></button>
+        <button type="button" class="other-item" data-filter="made"><svg viewBox="0 0 24 24"><path d="M4 20l1-5L16 4l4 4L9 19zM14 6l4 4"/></svg><span>Creations</span></button>
+        <button type="button" class="other-item" data-filter="archive"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/></svg><span>Archive</span></button>
         <button type="button" class="other-item" data-filter="vault"><svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Vault</span></button>
         <button type="button" class="other-item" data-filter="trash"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg><span>Trash</span></button>
       </div>
+      <button type="button" class="other-reorder" id="otherReorder">Reorder</button>
       <div class="rail-spacer"></div>
     </section>
 
@@ -362,12 +366,62 @@
       </div>
     </section>
 
+    <!-- NOTIFICATION SWITCHES -->
+    <section class="view" id="v-notifset">
+      <header class="page-head"><button type="button" class="tb-btn" id="nsBack" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M19 12H5m6-7l-7 7 7 7"/></svg></button><h1>Notifications</h1></header>
+      <h2 class="st-label">Downloads</h2>
+      <div class="st-group">
+        <label class="st-row">
+          <span class="st-ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l3 3 5-6"/></svg></span>
+          <span class="st-body"><b>Finished</b><small>When a video, photo or song is saved</small></span>
+          <span class="switch"><input type="checkbox" id="setNfDone" checked><span class="slider"></span></span>
+        </label>
+        <label class="st-row">
+          <span class="st-ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg></span>
+          <span class="st-body"><b>Failed</b><small>When a download stops, with a button to try again</small></span>
+          <span class="switch"><input type="checkbox" id="setNfFail" checked><span class="slider"></span></span>
+        </label>
+      </div>
+      <h2 class="st-label">Memories</h2>
+      <div class="st-group">
+        <label class="st-row" id="rowMemories">
+          <span class="st-ico"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 2.5v4M16 2.5v4M3 10h18"/></svg></span>
+          <span class="st-body"><b>Memories</b><small>Something you saved on this day, at most once a week</small></span>
+          <span class="switch"><input type="checkbox" id="setMemories"><span class="slider"></span></span>
+        </label>
+      </div>
+      <h2 class="st-label">Orbit</h2>
+      <div class="st-group">
+        <label class="st-row">
+          <span class="st-ico"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 20h16"/></svg></span>
+          <span class="st-body"><b>New versions</b><small>When there is an update for Orbit</small></span>
+          <span class="switch"><input type="checkbox" id="setNfUpd" checked><span class="slider"></span></span>
+        </label>
+        <button type="button" class="st-row" id="rowNotif">
+          <span class="st-ico"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0"/></svg></span>
+          <span class="st-body"><b>Device notifications</b><small id="notifInfo">Checking…</small></span>
+          <svg class="st-chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+        </button>
+      </div>
+    </section>
+
+    <!-- FREE UP SPACE -->
+    <section class="view" id="v-space">
+      <header class="page-head"><button type="button" class="tb-btn" id="spBack" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M19 12H5m6-7l-7 7 7 7"/></svg></button><h1>Free up space</h1></header>
+      <div class="sp-top"><b id="spOrbit">…</b><span>used by Orbit</span><i class="ac-bar"><i id="spBar"></i></i><small id="spFree">Checking storage…</small></div>
+      <h2 class="st-label">Look through and delete</h2>
+      <div class="st-group" id="spaceList"></div>
+      <h2 class="st-label">Safe to clear</h2>
+      <div class="st-group"><div class="st-row"><span class="st-ico"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></span><span class="st-body"><b>Temporary files</b><small id="spCache">Checking…</small></span><button type="button" class="ghost-btn" id="spClear" disabled>Clear</button></div></div>
+      <p class="sp-note">Nothing is deleted until you choose it and confirm.</p>
+    </section>
+
     <!-- ACCOUNT PANEL -->
     <section class="view" id="v-account">
       <header class="ac-head"><span class="tb-gap"></span><button type="button" class="tb-btn" id="acClose" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
       <div class="ac-card ac-me"><span class="ac-logo"><span class="logo"><svg viewBox="0 0 54 54" fill="none"><path d="M47.47 25.93A20.5 20.5 0 1 1 28.07 6.53" stroke="currentColor" stroke-width="6" stroke-linecap="round"/><circle class="orbit-core" cx="27" cy="27" r="5"/></svg></span></span><span class="ac-id"><b>Orbit</b><small id="acCount"></small><i id="acVer"></i></span></div>
       <button type="button" class="ac-card ac-row" data-go="search"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></svg><span><b>Ask Orbit</b><small>Find old photos and videos in your own words</small></span></button>
-      <div class="ac-card ac-store"><div class="ac-row"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 14h18M7 17h.01M10 17h.01"/></svg><span><b id="acUsed">Checking storage…</b><span class="ac-bar"><i id="acBar"></i></span><small id="acFree"></small></span></div><div class="ac-links"><button type="button" class="link-btn" id="acBig">Biggest videos</button><button type="button" class="link-btn" id="acDup">Duplicates</button></div></div>
+      <div class="ac-card ac-store"><div class="ac-row"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 14h18M7 17h.01M10 17h.01"/></svg><span><b id="acUsed">Checking storage…</b><span class="ac-bar"><i id="acBar"></i></span><small id="acFree"></small></span></div><div class="ac-links"><button type="button" class="link-btn" id="acSpace">Free up space</button><button type="button" class="link-btn" id="acBig">Biggest videos</button><button type="button" class="link-btn" id="acDup">Duplicates</button></div></div>
       <button type="button" class="ac-card ac-row" data-go="download"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 20h16"/></svg><span><b>Downloads</b><small id="acDl">Nothing running</small></span></button>
       <div class="ac-card ac-list">
         <button type="button" class="ac-row" data-go="notices"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0"/></svg><span><b>Updates</b></span></button>
@@ -463,16 +517,11 @@
 
       <h2 class="st-label">Notifications</h2>
       <div class="st-group">
-        <button type="button" class="st-row" id="rowNotif">
+        <button type="button" class="st-row" id="rowNotifSet">
           <span class="st-ico"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0"/></svg></span>
-          <span class="st-body"><b>Download alerts</b><small id="notifInfo">Checking…</small></span>
+          <span class="st-body"><b>Notifications</b><small>Choose what Orbit tells you about</small></span>
           <svg class="st-chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
         </button>
-        <label class="st-row" id="rowMemories">
-          <span class="st-ico"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 2.5v4M16 2.5v4M3 10h18"/></svg></span>
-          <span class="st-body"><b>Memories</b><small>Something you saved on this day, at most once a week</small></span>
-          <span class="switch"><input type="checkbox" id="setMemories"><span class="slider"></span></span>
-        </label>
       </div>
 
       <h2 class="st-label">Site accounts</h2>
@@ -492,6 +541,11 @@
           <button type="button" class="ghost-btn" id="setChange" hidden>Change</button>
           <button type="button" class="ghost-btn" id="setOpen" hidden>Open</button>
         </div>
+        <button type="button" class="st-row" id="rowSpace">
+          <span class="st-ico"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 14h18M7 17h.01M10 17h.01"/></svg></span>
+          <span class="st-body"><b>Free up space</b><small>Biggest videos, copies and old items</small></span>
+          <svg class="st-chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+        </button>
         <button type="button" class="st-row" id="setFixSound">
           <span class="st-ico"><svg viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg></span>
           <span class="st-body"><b>Fix sound in old downloads</b><small>Makes older videos keep their sound in WhatsApp and other apps</small></span>
@@ -534,7 +588,7 @@
   <button type="button" class="grid-more" id="gridMore" aria-label="Photos view"><svg viewBox="0 0 24 24" class="fill"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg></button>
   <div class="fast-scroll" id="fastScroll" aria-hidden="true"><span class="fs-date" id="fsDate"></span><svg viewBox="0 0 24 24"><path d="M7 10l5-5 5 5z"/><path d="M7 14l5 5 5-5z"/></svg></div>
 
-  <div class="sel-sheet" id="selSheet" aria-hidden="true"><i class="ss-grip"></i><div class="ss-row"><button type="button" class="ss-act" data-sel="selShare"><svg viewBox="0 0 24 24"><circle cx="6" cy="12" r="2.2"/><circle cx="18" cy="6" r="2.2"/><circle cx="18" cy="18" r="2.2"/><path d="M8 11l8-4M8 13l8 4"/></svg><span>Share</span></button><button type="button" class="ss-act" data-sel="selAlbum"><svg viewBox="0 0 24 24"><path d="M4 6h11M4 11h11M4 16h6M17 13v7M13.5 16.5h7"/></svg><span>Add to album</span></button><button type="button" class="ss-act" data-sel="selDelete"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg><span>Trash</span></button><button type="button" class="ss-act" data-sel="selVault"><svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Vault</span></button><button type="button" class="ss-act" data-sel="all"><svg viewBox="0 0 24 24"><path d="M4 12.5l5 5L20 6.5"/></svg><span>Select all</span></button></div></div>
+  <div class="sel-sheet" id="selSheet" aria-hidden="true"><i class="ss-grip"></i><div class="ss-row"><button type="button" class="ss-act" data-sel="selShare"><svg viewBox="0 0 24 24"><circle cx="6" cy="12" r="2.2"/><circle cx="18" cy="6" r="2.2"/><circle cx="18" cy="18" r="2.2"/><path d="M8 11l8-4M8 13l8 4"/></svg><span>Share</span></button><button type="button" class="ss-act" data-sel="selAlbum"><svg viewBox="0 0 24 24"><path d="M4 6h11M4 11h11M4 16h6M17 13v7M13.5 16.5h7"/></svg><span>Album</span></button><button type="button" class="ss-act" data-sel="selArchive"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/></svg><span>Archive</span></button><button type="button" class="ss-act" data-sel="selDelete"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg><span>Trash</span></button><button type="button" class="ss-act" data-sel="selVault"><svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Vault</span></button><button type="button" class="ss-act" data-sel="all"><svg viewBox="0 0 24 24"><path d="M4 12.5l5 5L20 6.5"/></svg><span>Select all</span></button></div></div>
 
   <!-- Floating bottom dock (pill + search) -->
   <nav class="dock" id="nav" aria-label="Main">
@@ -617,6 +671,14 @@
 </div>
 
 <!-- Overflow menu used by the viewer and notifications -->
+<div class="editor" id="editor" hidden>
+  <header class="ed-top"><button type="button" class="tb-btn" id="edClose" aria-label="Close editor"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button><span class="tb-gap"></span>
+    <button type="button" class="tb-btn" id="edUndo" aria-label="Undo"><svg viewBox="0 0 24 24"><path d="M8 5L4 9l4 4M4 9h10a5.5 5.5 0 0 1 0 11h-3"/></svg></button><button type="button" class="tb-btn" id="edRedo" aria-label="Redo"><svg viewBox="0 0 24 24"><path d="M16 5l4 4-4 4M20 9H10a5.5 5.5 0 0 0 0 11h3"/></svg></button><button type="button" class="ed-save" id="edSave">Save copy</button></header>
+  <div class="ed-stage" id="edStage"><canvas id="edCanvas"></canvas><canvas id="edLive"></canvas><div class="ed-box" id="edBox"><b></b><u data-h="t"></u><u data-h="r"></u><u data-h="b"></u><u data-h="l"></u><i data-h="tl"></i><i data-h="tr"></i><i data-h="bl"></i><i data-h="br"></i></div><span class="ed-hint" id="edHint" role="status"></span></div>
+  <div class="ed-panel" id="edPanel"></div>
+  <nav class="ed-tabs" id="edTabs" role="tablist" aria-label="Editing tools"></nav>
+</div>
+<div class="slides" id="slides" hidden><img id="slA" alt=""><img id="slB" alt=""><div class="sl-bar"><button type="button" class="tb-btn" id="slClose" aria-label="Close slideshow"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button><span id="slCount"></span><button type="button" class="tb-btn" id="slPlay" aria-label="Pause"></button></div></div>
 <div class="menu-backdrop" id="menuBackdrop" hidden>
   <div class="menu" id="menu" role="menu"></div>
 </div>
@@ -644,5 +706,7 @@
 <div class="toast" id="toast" role="status"></div>
 <script src="/desktop/smart.js"></script>
 <script src="/desktop/app.js"></script>
+<script src="/desktop/editor.js"></script>
+<script src="/desktop/extras.js"></script>
 </body>
 </html>

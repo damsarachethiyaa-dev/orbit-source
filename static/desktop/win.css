@@ -25,7 +25,7 @@ html.win .ask-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)
 html.win .composer { flex-direction: row; } html.win .composer .field { flex: 1; } html.win .btn-fetch { width: auto; padding: 0 26px; }
 html.win .preview { display: grid; grid-template-columns: minmax(260px, 42%) 1fr; align-items: center; } html.win .fast-scroll, html.win .date-pill, html.win .grid-more { margin-right: 14px; } html.win .date-pill { left: calc(50% + var(--side) / 2); }
 html.win .q-row .iconbtn { max-width: 200px; } html.win .status-scrim { display: none; }
-html.win .toast, html.win .toast.on { bottom: 28px; left: var(--side); } html.win .toast.rich { width: 340px; max-width: 340px; } html.win body.viewing .toast { left: 0; bottom: 210px; }
+html.win .toast, html.win .toast.on { bottom: 28px; left: var(--side); } html.win body.selecting .toast { bottom: 124px; } html.win body.editor-open .toast { left: 0; bottom: 200px; } html.win .toast.rich { width: 340px; max-width: 340px; } html.win body.viewing .toast { left: 0; bottom: 210px; }
 html.win .sel-sheet { left: calc(var(--side) + 50% - var(--side) / 2); right: auto; bottom: 20px; width: 520px; margin-left: -260px; padding: 8px 10px 10px; border-radius: 24px; transform: translateY(150%); box-shadow: 0 8px 40px rgba(0, 0, 0, .6); }
 html.win body.selecting .sel-sheet { transform: none; }
 html.win .sheet, html.win .menu.sheet-menu { max-width: 520px; margin-bottom: 24px; border-radius: 28px; } html.win .sheet-handle, html.win .sheet-grip { visibility: hidden; margin: 0 auto 4px; }

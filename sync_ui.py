@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).parent
 SRC, OUT = ROOT / "android/app/src/main/assets", ROOT / "static"
 
-for name in ("app.js", "app.css", "smart.js", "video.svg"):
+for name in ("app.js", "app.css", "smart.js", "editor.js", "extras.js", "video.svg"):
     shutil.copy2(SRC / "desktop" / name, OUT / "desktop" / name)
 for name in ("win.js", "win.css"):
     shutil.copy2(ROOT / "windows" / name, OUT / "desktop" / name)

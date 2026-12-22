@@ -1,5 +1,5 @@
 """Windows backend: downloads, pause, resume, vault, trimming... against a small local web server. No internet needed."""
-import http.server, json, os, shutil, subprocess, sys, tempfile, threading, time, unittest
+import base64, http.server, io, json, os, shutil, subprocess, sys, tempfile, threading, time, unittest
 from pathlib import Path
 from unittest import mock
 
@@ -10,7 +10,7 @@ os.environ.update(ORBIT_DESKTOP="1", LOCALAPPDATA=str(TMP / "data"))
 (TMP / "web").mkdir()
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import app as core, desktop_api as D  # noqa: E402
-from PIL import Image  # noqa: E402
+from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 
 subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=640x360:d=6", "-f", "lavfi", "-i", "sine=d=6", "-c:v", "libx264", "-g", "15", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(TMP / "web/clip.mp4")], check=True)
 for i in range(3):
@@ -104,6 +104,83 @@ class Desktop(unittest.TestCase):
         for p in ("settings", "albums", "storage", "notices", "smart", "ai/status", "vault/pin/status", "media/permission"): self.assertEqual(get("/api/" + p).status_code, 200, p)
         self.assertEqual(D.short_title("Night drive 🔥 #fyp #cars @me"), "Night drive 🔥"); self.assertEqual(D.short_title("#blackclover #Asta #Yuno"), "blackclover Asta"); self.assertEqual(D.short_title("The #1 trick"), "The #1 trick")
         self.assertIn("404", D.friendly("ERROR: HTTP Error 404: Not Found"))
+
+
+class Extras(unittest.TestCase):
+    """The photo editor, copy to folder, wallpaper, text, copies, cache and notification switches."""
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = TMP / "saved"; cls.dir.mkdir(exist_ok=True)
+        Image.new("RGB", (640, 480), (10, 120, 200)).save(cls.dir / "pic.jpg")
+        cls.id = next(r[0] for r in get("/api/media/list").json if r[1] == "pic")
+
+    def send(self, data, key, size=None, step=1000):
+        for n, i in enumerate(range(0, len(data), step)):
+            r = post("/api/edit/part", {"key": key, "n": n, "data": base64.b64encode(data[i:i + step]).decode()}); self.assertEqual(r.status_code, 200, r.json)
+        return post("/api/edit/save", {"key": key, "id": self.id, "title": "pic", "size": size or len(data)})
+
+    def test_edit_saved_as_new_photo(self):
+        before = (self.dir / "pic.jpg").read_bytes(); buf = io.BytesIO(); Image.effect_noise((300, 200), 60).convert("RGB").save(buf, "JPEG")
+        r = self.send(buf.getvalue(), "abcdef12"); self.assertEqual(r.status_code, 200, r.json)
+        e = next(x for x in get("/api/history").json if x["id"] == r.json["id"]); self.assertEqual((e["site"], e["title"]), ("Edited", "pic (edited)"))
+        self.assertEqual(Path(e["path"]).read_bytes(), buf.getvalue()); self.assertEqual((self.dir / "pic.jpg").read_bytes(), before)
+        self.assertFalse(list((core.DATA / "edits").glob("*.part")))
+
+    def test_bad_edits_refused(self):
+        self.assertEqual(self.send(b"not a photo" * 9, "abcdef13").status_code, 400)
+        buf = io.BytesIO(); Image.new("RGB", (30, 20)).save(buf, "JPEG"); self.assertEqual(self.send(buf.getvalue(), "abcdef14", size=5).status_code, 400)
+        for key in ("../../evil", "", "a/b"): self.assertEqual(post("/api/edit/part", {"key": key, "n": 0, "data": "AAAA"}).status_code, 400)
+        self.assertEqual(post("/api/edit/part", {"key": "abcdef15", "n": 0, "data": "!!"}).status_code, 400)
+
+    def test_copies_of_private_items_stay_private(self):
+        """Edit, crop and trim of a vault item: the copy lands in the vault, never in the library, and nothing shows its name."""
+        Image.new("RGB", (400, 300), (200, 40, 40)).save(self.dir / "secret.jpg"); subprocess.run([shutil.which("ffmpeg"), "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=15:duration=3", "-pix_fmt", "yuv420p", str(self.dir / "secretclip.mp4")], check=True)
+        ids = {r[1]: r[0] for r in get("/api/media/list").json}; seen = {h["id"] for h in core.history()}; self.assertEqual(post("/api/media/vault", {"ids": [ids["secret"], ids["secretclip"]]}).status_code, 200)
+        mine = {h["title"]: h["id"] for h in core.history() if h["id"] not in seen}; buf = io.BytesIO(); Image.effect_noise((300, 200), 60).convert("RGB").save(buf, "JPEG"); data = buf.getvalue()
+        self.assertEqual(post("/api/edit/part", {"key": "abcdef21", "n": 0, "data": base64.b64encode(data).decode()}).status_code, 200)
+        new = [post("/api/edit/save", {"key": "abcdef21", "id": mine["secret"], "title": "secret", "size": len(data)}).json["id"], post("/api/edit/crop", {"id": mine["secret"], "title": "secret", "x": 0, "y": 0, "w": .5, "h": .5}).json["id"]]
+        with mock.patch.object(D, "toast") as t: jid = post(f"/api/trim/{mine['secretclip']}", {"start": 0, "end": 1500}).json["id"]; wait(jid, "done"); time.sleep(.3); t.assert_not_called()
+        for i in new + [jid]:
+            e = next(h for h in core.history() if h["id"] == i); self.assertTrue(e.get("vault"), e["title"]); self.assertEqual(Path(e["path"]).parent, core.DATA / "vault")
+        self.assertNotIn("secret", str(next(j for j in get("/api/jobs").json if j["id"] == jid)["title"]))
+        self.assertFalse([f.name for f in self.dir.iterdir() if "secret" in f.name]); self.assertFalse([r for r in get("/api/media/list").json if "secret" in r[1]])
+        post(f"/api/vault/restore/{new[0]}"); e = next(h for h in core.history() if h["id"] == new[0]); self.assertFalse(e.get("vault")); self.assertEqual(Path(e["path"]).parent, core.save_dir())
+
+    def test_hiding_clears_its_notifications(self):
+        jid = save(title="Quiet one"); wait(jid, "done"); D.add_notice(jid, "done", "Quiet one", "Video saved"); D.add_notice("other", "done", "Other", "Video saved"); core._write(core.SETTINGS_FILE, {**core.settings(), "notify": True})
+        try:
+            with mock.patch.object(D, "ps") as p: self.assertEqual(post(f"/api/vault/hide/{jid}").status_code, 200)
+        finally: core._write(core.SETTINGS_FILE, {**core.settings(), "notify": False})
+        p.assert_called_once_with(D.UNTOAST, jid); ids = [n["id"] for n in get("/api/notices").json["items"]]; self.assertNotIn(jid, ids); self.assertIn("other", ids)
+        self.assertFalse([j for j in get("/api/jobs").json if j["id"] == jid]); self.assertIn("vault", str(D.path_of(jid)))
+
+    def test_copy_to_folder_never_overwrites(self):
+        to = TMP / "trip"; to.mkdir()
+        for _ in range(2): self.assertEqual(post("/api/copy-to", {"ids": [self.id], "folder": str(to)}).json["copied"], 1)
+        self.assertEqual(sorted(f.name for f in to.iterdir()), ["pic (2).jpg", "pic.jpg"]); self.assertEqual(post("/api/copy-to", {"ids": [self.id], "folder": "nowhere"}).status_code, 400)
+
+    def test_wallpaper(self):
+        with mock.patch.object(D, "set_wallpaper", return_value=True) as w: self.assertEqual(post("/api/wallpaper/" + self.id).status_code, 200)
+        self.assertEqual(Image.open(w.call_args[0][0]).size, (640, 480))
+
+    def test_text_in_photo(self):
+        im = Image.new("RGB", (900, 300), "white"); ImageDraw.Draw(im).text((40, 90), "INVOICE 4471", fill="black", font=ImageFont.truetype("arial.ttf", 90)); im.save(self.dir / "words.png")
+        i = next(r[0] for r in get("/api/media/list").json if r[1] == "words"); self.assertIn("4471", get("/api/text/" + i).json["text"])
+
+    def test_only_true_copies_match(self):
+        a = os.urandom(5_000_000); (self.dir / "c1.mp4").write_bytes(a); (self.dir / "c2.mp4").write_bytes(a); (self.dir / "c3.mp4").write_bytes(a[:-1] + bytes([a[-1] ^ 1]))
+        ids = {r[1]: r[0] for r in get("/api/media/list").json}; p = post("/api/prints", {"ids": [ids[k] for k in ("c1", "c2", "c3")] + ["nope"]}).json["prints"]
+        self.assertEqual(p[ids["c1"]], p[ids["c2"]]); self.assertNotEqual(p[ids["c1"]], p[ids["c3"]]); self.assertEqual(len(p), 3)
+
+    def test_cache_cleared_but_photos_stay(self):
+        self.assertEqual(get("/api/thumb/" + self.id).status_code, 200); self.assertGreater(get("/api/storage").json["cache"], 0)
+        self.assertGreater(post("/api/cache/clear").json["freed"], 0); self.assertEqual(get("/api/storage").json["cache"], 0); self.assertTrue((self.dir / "pic.jpg").exists())
+
+    def test_notification_switches(self):
+        post("/api/settings", {"notify_failed": False}); s = core.settings(); s["notify"] = True; core._write(core.SETTINGS_FILE, s)
+        with mock.patch.object(D, "ps") as p, mock.patch.object(D, "window_in_front", return_value=False):
+            D.toast("a", "b", "t", kind="notify_failed"); p.assert_not_called(); D.toast("a", "b", "t"); p.assert_called_once()
+        s["notify"] = False; core._write(core.SETTINGS_FILE, s); self.assertIs(get("/api/settings").json["notify_failed"], False)
 
 
 if __name__ == "__main__":

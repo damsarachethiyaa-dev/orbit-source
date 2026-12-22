@@ -14,8 +14,8 @@
   <br />
 
   <p>
-    <a href="https://github.com/damsarachethiyaa-dev/orbit/releases/download/v1.0.35/Orbit-Setup.exe">
-      <img src="https://img.shields.io/badge/DOWNLOAD_INSTALLER-.EXE_(V1.0.35)-00e676?style=for-the-badge&logo=windows&logoColor=white&labelColor=23272e" alt="Download Installer" />
+    <a href="https://github.com/damsarachethiyaa-dev/orbit/releases/download/v1.0.36/Orbit-Setup.exe">
+      <img src="https://img.shields.io/badge/DOWNLOAD_INSTALLER-.EXE_(V1.0.36)-00e676?style=for-the-badge&logo=windows&logoColor=white&labelColor=23272e" alt="Download Installer" />
     </a>
     &nbsp;
     <a href="https://damsarachethiyaa-dev.github.io/orbit/">

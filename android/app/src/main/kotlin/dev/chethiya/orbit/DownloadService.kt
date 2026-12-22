@@ -83,6 +83,7 @@ class DownloadService : Service() {
         private const val WAKE_LOCK_MS = 15 * 60 * 1000L
         private const val WAKE_RENEW_MS = 10 * 60 * 1000L
         private const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        fun notifIdFor(jobId: String) = (jobId.hashCode() and 0x7fffffff) % 90000 + 1000
         private val VIDEO_EXT = setOf("mp4", "mkv", "webm", "mov", "m4v", "mp3", "m4a", "opus", "wav", "flac", "ogg", "aac")
     }
 
@@ -303,16 +304,18 @@ class DownloadService : Service() {
             ?: UUID.randomUUID().toString().substring(0, 8)
         if (!activeJobIds.add(jobId)) return
         val item = OrbitEngine.historyItem(this, sourceId)
+        val hidden = item?.optBoolean("vault") == true
         val job = OrbitEngine.DownloadJob(
             id = jobId,
             url = "",
             title = if (mode == "fixall") "Sound in old downloads"
                 else item?.optString("title").orEmpty().ifBlank { intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "Video" } },
             site = item?.optString("site").orEmpty().ifBlank { "Orbit" },
-            thumb = item?.optString("thumb").orEmpty(),
+            thumb = if (hidden) "" else item?.optString("thumb").orEmpty(),
             quality = if (mode.startsWith("sound") || mode.startsWith("send")) "share" else "convert",
             state = "queued",
-            shareReady = true
+            shareReady = true,
+            hidden = hidden
         )
         job.stage = when {
             mode == "chat" -> "Preparing smaller copy"
@@ -438,7 +441,7 @@ class DownloadService : Service() {
             // Done right away: the service may stop as soon as this returns, which drops pending handler callbacks.
             OrbitEngine.jobsById.remove(job.id)
             OrbitEngine.activeJobs.remove(job)
-        } else if (job.state == "done") {
+        } else if (job.state == "done" && !job.hidden) {
             OrbitEngine.addNotice(this, job.id, "done", job.title.ifBlank { "Download" },
                 when { job.quality == "convert" && job.file.isBlank() -> job.stage.ifBlank { "Done" }; job.quality == "convert" -> "Converted copy saved"; job.isImage -> job.stage.ifBlank { "Photo saved" }; job.quality == "audio" -> "Audio saved"; else -> "Video saved" }, job.thumb, job.url)
         }
@@ -479,8 +482,9 @@ class DownloadService : Service() {
             else -> "Download failed"
         }
         // A link that failed before its title was read says "Download failed", not "Downloading…".
-        val shownTitle = if (hasPlaceholderTitle(job)) title else job.title
+        val shownTitle = if (job.hidden || hasPlaceholderTitle(job)) title else job.title
         OrbitEngine.addNotice(this, job.id, "error", shownTitle, message, job.thumb, job.url)
+        if (!OrbitEngine.prefs(this).getBoolean("notify_failed", true)) { nm.cancel(notifId); return }   // still listed under Updates
         val notification = NotificationCompat.Builder(this, RESULT_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_nf_error)
             .setContentTitle(if (hasPlaceholderTitle(job)) title else shortTitle(job))
@@ -558,8 +562,6 @@ class DownloadService : Service() {
 
     // ------------------------------------------------------------------ notifications
 
-    private fun notifIdFor(jobId: String) = (jobId.hashCode() and 0x7fffffff) % 90000 + 1000
-
     private fun createNotificationChannels() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -632,6 +634,7 @@ class DownloadService : Service() {
 
     /** "Night drive" instead of the whole caption; a post without words becomes "TikTok video". */
     private fun shortTitle(j: OrbitEngine.DownloadJob, max: Int = 36): String {
+        if (j.hidden) return "Private video"
         val kind = when { j.isImage -> "photo"; j.quality == "audio" -> "audio"; else -> "video" }
         return ShortText.title(j.title, max, listOfNotNull(prettySite(j.site), kind).joinToString(" ").replaceFirstChar { it.uppercase() })
     }
@@ -711,6 +714,11 @@ class DownloadService : Service() {
     }
 
     private fun showCompletedNotification(job: OrbitEngine.DownloadJob, path: String, fileName: String, allPaths: List<String> = listOf(path)) {
+        // Switched off (still listed under Updates), or made from a private item.
+        if (job.hidden || !OrbitEngine.prefs(this).getBoolean("notify_done", true)) {
+            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(notifIdFor(job.id))
+            return
+        }
         val mime = mimeFor(fileName)
         val uri = OrbitEngine.mediaUri(this, path)
         val type = contentResolver.getType(uri) ?: mime
@@ -1530,7 +1538,7 @@ class DownloadService : Service() {
             val probe = MediaTools.probe(this, output)
             val newId = UUID.randomUUID().toString().substring(0, 8)
             val size = output.length()
-            val path = OrbitEngine.publishMedia(applicationContext, output)
+            val path = OrbitEngine.publishCopy(applicationContext, output, sourceId)
             OrbitEngine.addHistoryItem(
                 context = applicationContext, id = newId, title = "${job.title.removeSuffix(".mp4")} (trimmed)", site = job.site, thumb = job.thumb,
                 quality = "best", file = path, size = size, height = probe?.height ?: 0, codec = probe?.codecLabel.orEmpty(), shareReady = probe?.shareReady ?: false
@@ -1769,7 +1777,7 @@ class DownloadService : Service() {
             val outProbe = MediaTools.probe(this, output)
             val newId = job.id // the app shares the copy by this id as soon as the job is done
             val size = output.length()
-            val path = OrbitEngine.publishMedia(applicationContext, output)
+            val path = OrbitEngine.publishCopy(applicationContext, output, sourceId)
             OrbitEngine.addHistoryItem(
                 context = applicationContext, id = newId,
                 title = "${job.title} (${if (mode == "chat") "chat" else "share-ready"})",
