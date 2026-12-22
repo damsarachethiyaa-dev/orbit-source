@@ -37,7 +37,7 @@
     </a>
     &nbsp;
     <a href="LICENSE">
-      <img src="https://img.shields.io/badge/EDITION-MIT_OPEN_SOURCE-ff6d00?style=for-the-badge&labelColor=23272e" alt="MIT Open Source" />
+      <img src="https://img.shields.io/badge/LICENSE-GPL--3.0-ff6d00?style=for-the-badge&labelColor=23272e" alt="GPL-3.0" />
     </a>
   </p>
 
@@ -157,6 +157,6 @@ orbit/
 
 ## 📜 Responsible Use & License
 
-Orbit is distributed under the **[MIT License](LICENSE)**.
+Orbit is distributed under the **[GPL-3.0 License](LICENSE)**.
 
 Orbit is designed to save media you own or have the explicit right to download for personal offline archiving. Videos protected by DRM (e.g. Netflix, Disney+, Prime Video, Spotify) or private accounts cannot be downloaded.
